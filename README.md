@@ -1,6 +1,5 @@
 # SpreadWatch
 
-![Rust CI](https://github.com/Arax7X/spreadwatch/actions/workflows/rust.yml/badge.svg)
 
 SpreadWatch is an original Rust CLI for recording forex bid/ask observations and detecting wide spreads.
 
