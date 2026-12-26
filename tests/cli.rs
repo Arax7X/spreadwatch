@@ -1,0 +1,152 @@
+use std::process::{Command, Output};
+
+const SAMPLE: &str = "examples/EURUSD_ticks_sample.csv";
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spreadwatch"))
+        .args(args)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn json(args: &[&str]) -> serde_json::Value {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    let o = run(&a);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+#[test]
+fn stats_on_the_sample_day() {
+    let v = json(&["stats", SAMPLE, "--threshold", "2"]);
+    assert_eq!(v["symbol"], "EURUSD", "symbol comes from the file name");
+    assert_eq!(v["pip_size"], 0.0001);
+    assert!(v["ticks"].as_u64().unwrap() > 10_000);
+    let (median, p95, max) = (
+        v["median"].as_f64().unwrap(),
+        v["p95"].as_f64().unwrap(),
+        v["max"].as_f64().unwrap(),
+    );
+    assert!(median < p95 && p95 < max);
+    assert!(max > 8.0, "the rollover spike is the widest spread");
+    assert!(
+        v["max_at"].as_str().unwrap().starts_with("2026-12-01T22:0")
+            || v["max_at"].as_str().unwrap().starts_with("2026-12-01T21:5")
+    );
+    let above = v["time_above"].as_f64().unwrap();
+    assert!(above > 0.0 && above < 0.05);
+}
+
+#[test]
+fn hours_show_rollover_as_widest() {
+    let o = run(&["hours", SAMPLE]);
+    let t = text(&o);
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("  22:00") && l.ends_with("← widest (p95)")),
+        "{t}"
+    );
+    let v = json(&["hours", SAMPLE]);
+    let london = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["hour"] == 9)
+        .unwrap()["median"]
+        .as_f64()
+        .unwrap();
+    let asia = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["hour"] == 3)
+        .unwrap()["median"]
+        .as_f64()
+        .unwrap();
+    assert!(london < asia, "London is tighter than the Asian session");
+}
+
+#[test]
+fn episodes_find_rollover_and_news() {
+    let v = json(&[
+        "episodes",
+        SAMPLE,
+        "--threshold",
+        "2",
+        "--min-seconds",
+        "20",
+    ]);
+    let eps = v.as_array().unwrap();
+    assert_eq!(eps.len(), 2, "{eps:?}");
+    assert!(eps[0]["start"].as_str().unwrap().contains("T21:5"));
+    assert!(eps[0]["seconds"].as_f64().unwrap() > 300.0);
+    assert!(eps[1]["start"].as_str().unwrap().contains("T13:30"));
+    let t = text(&run(&["episodes", SAMPLE, "--threshold", "50"]));
+    assert!(t.contains("never stayed above 50 pips"));
+}
+
+#[test]
+fn date_filter_and_symbol_override() {
+    let v = json(&[
+        "stats",
+        SAMPLE,
+        "--from",
+        "2026-12-01",
+        "--to",
+        "2026-12-01",
+        "--symbol",
+        "eur/usd",
+    ]);
+    assert_eq!(v["symbol"], "EURUSD");
+    let o = run(&["stats", SAMPLE, "--from", "2027-01-01"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("No ticks"));
+}
+
+#[test]
+fn jpy_pairs_use_hundredths() {
+    let dir = std::env::temp_dir().join(format!("spreadwatch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("ticks.csv");
+    std::fs::write(
+        &f,
+        "time,bid,ask\n2026-12-01 10:00:00,151.200,151.215\n2026-12-01 10:00:05,151.210,151.222\n",
+    )
+    .unwrap();
+    let missing = run(&["stats", f.to_str().unwrap()]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("add --symbol"));
+    let v = json(&["stats", f.to_str().unwrap(), "--symbol", "USDJPY"]);
+    assert_eq!(v["pip_size"], 0.01);
+    assert_eq!(v["max"], 1.5);
+    let custom = json(&[
+        "stats",
+        f.to_str().unwrap(),
+        "--symbol",
+        "USDJPY",
+        "--pip",
+        "0.001",
+    ]);
+    assert_eq!(custom["max"], 15.0);
+}
+
+#[test]
+fn bad_files_report_the_line() {
+    let dir = std::env::temp_dir().join(format!("spreadwatch-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("EURUSD.csv");
+    std::fs::write(
+        &f,
+        "time,bid,ask\n2026-12-01 10:00:00,1.1,1.1001\n2026-12-01 10:00:01,abc,1.1\n",
+    )
+    .unwrap();
+    let o = run(&["stats", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("line 3: bid isn't a positive number"));
+}
