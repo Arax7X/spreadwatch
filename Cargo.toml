@@ -1,12 +1,19 @@
 [package]
 name = "spreadwatch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "A lightweight Rust forex spread recorder and threshold monitor"
+rust-version = "1.82"
+description = "Analyse forex and metals spreads from tick data: percentiles, hours of day and wide-spread episodes"
+license = "MIT"
+repository = "https://github.com/Arax7X/spreadwatch"
+keywords = ["forex", "spread", "tick-data", "trading", "cli"]
+categories = ["command-line-utilities", "finance"]
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[dev-dependencies]
+serde_json = "1"
