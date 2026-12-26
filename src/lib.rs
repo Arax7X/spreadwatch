@@ -1,0 +1,618 @@
+//! Spread analysis for forex and metals tick data.
+//!
+//! Reads tick CSV files (Dukascopy, HistData and most broker exports), works
+//! out the spread of every tick in pips using the right pip size for the
+//! instrument, and summarises it: percentiles, spreads by hour of day, and
+//! episodes where the spread stayed above a limit.
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use serde::Serialize;
+use std::io::BufRead;
+
+/// Size of one pip for a symbol such as `EURUSD`, `USDJPY` or `XAUUSD`.
+///
+/// JPY quotes use 0.01, gold 0.1 and silver 0.01; everything else 0.0001.
+/// Brokers differ for metals and indices, so the CLI lets you override it.
+pub fn pip_size(symbol: &str) -> f64 {
+    let s = normalize_symbol(symbol);
+    if s.starts_with("XAU") {
+        0.1
+    } else if s.starts_with("XAG") || s.ends_with("JPY") {
+        0.01
+    } else {
+        0.0001
+    }
+}
+
+/// `eur/usd`, `EUR_USD` and `eurusd.raw` all become `EURUSD`.
+pub fn normalize_symbol(symbol: &str) -> String {
+    let base = symbol.split(['.', ' ']).next().unwrap_or("");
+    base.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_uppercase()
+}
+
+/// Guesses a symbol from a file name such as `EURUSD_Ticks_2026.12.01.csv`.
+pub fn symbol_from_filename(name: &str) -> Option<String> {
+    let upper = name.to_uppercase();
+    let letters: String = upper
+        .chars()
+        .map(|c| if c.is_ascii_alphabetic() { c } else { ' ' })
+        .collect();
+    letters
+        .split_whitespace()
+        .find(|w| w.len() == 6 && is_known(w))
+        .map(String::from)
+}
+
+fn is_known(code: &str) -> bool {
+    const CCY: &[&str] = &[
+        "EUR", "USD", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SEK", "NOK", "DKK", "PLN", "HUF",
+        "CZK", "TRY", "ZAR", "MXN", "SGD", "HKD", "CNH", "XAU", "XAG",
+    ];
+    CCY.contains(&&code[..3]) && CCY.contains(&&code[3..])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Tick {
+    pub time: DateTime<Utc>,
+    pub bid: f64,
+    pub ask: f64,
+}
+
+impl Tick {
+    pub fn spread_pips(&self, pip: f64) -> f64 {
+        (self.ask - self.bid) / pip
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ParseError {
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+/// Parses timestamps found in common tick exports. Times without a zone are UTC.
+pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+    let s = s.trim().trim_matches('"');
+    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
+        return Some(t.with_timezone(&Utc));
+    }
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+        let n: i64 = s.parse().ok()?;
+        return match s.len() {
+            10 => Utc.timestamp_opt(n, 0).single(),
+            13 => Utc.timestamp_millis_opt(n).single(),
+            _ => None,
+        };
+    }
+    const FORMATS: &[&str] = &[
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y.%m.%d %H:%M:%S%.f",
+        "%d.%m.%Y %H:%M:%S%.f", // Dukascopy
+        "%Y%m%d %H%M%S%3f",     // HistData ticks: 20261201 000000123
+        "%Y%m%d %H%M%S",
+        "%Y/%m/%d %H:%M:%S%.f",
+    ];
+    let cleaned = s
+        .trim_end_matches(" GMT")
+        .trim_end_matches(" UTC")
+        .trim_end_matches('Z');
+    for f in FORMATS {
+        if let Ok(t) = NaiveDateTime::parse_from_str(cleaned, f) {
+            return Some(Utc.from_utc_datetime(&t));
+        }
+    }
+    None
+}
+
+fn delimiter(line: &str) -> char {
+    [',', ';', '\t']
+        .into_iter()
+        .max_by_key(|d| line.matches(*d).count())
+        .unwrap_or(',')
+}
+
+/// Reads ticks from CSV text. Columns are found by header name (`time`/`date`/
+/// `timestamp`, `bid`, `ask`) in any order; without a header the order is
+/// time, bid, ask. Separate date and time columns are joined.
+pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
+    let lines = reader.lines().enumerate();
+    let mut ticks = Vec::new();
+    let (mut ti, mut di, mut bi, mut ai): (usize, Option<usize>, usize, usize) = (0, None, 1, 2);
+    let mut delim = ',';
+    let mut first = true;
+
+    for (n, line) in lines {
+        let line_no = n + 1;
+        let line = line.map_err(|e| ParseError {
+            line: line_no,
+            message: e.to_string(),
+        })?;
+        let line = line.trim_start_matches('\u{feff}');
+        if line.trim().is_empty() {
+            continue;
+        }
+        if first {
+            first = false;
+            delim = delimiter(line);
+            let cols: Vec<String> = line
+                .split(delim)
+                .map(|c| c.trim().trim_matches('"').to_lowercase())
+                .collect();
+            let has_header =
+                cols.iter().any(|c| c.contains("bid")) && cols.iter().any(|c| c.contains("ask"));
+            if has_header {
+                let find = |pred: &dyn Fn(&str) -> bool| cols.iter().position(|c| pred(c));
+                bi = find(&|c| c.contains("bid") && !c.contains("vol")).ok_or(ParseError {
+                    line: 1,
+                    message: "no bid column".into(),
+                })?;
+                ai = find(&|c| c.contains("ask") && !c.contains("vol")).ok_or(ParseError {
+                    line: 1,
+                    message: "no ask column".into(),
+                })?;
+                let date_col = find(&|c| c == "date" || c == "day");
+                let time_col = find(&|c| {
+                    c == "time"
+                        || c.contains("timestamp")
+                        || c.contains("gmt")
+                        || c.contains("datetime")
+                        || c.contains("local")
+                });
+                match (date_col, time_col) {
+                    (Some(d), Some(t)) => {
+                        di = Some(d);
+                        ti = t;
+                    }
+                    (Some(d), None) => ti = d,
+                    (None, Some(t)) => ti = t,
+                    (None, None) => {
+                        return Err(ParseError {
+                            line: 1,
+                            message:
+                                "no time column (expected a header like time, date or timestamp)"
+                                    .into(),
+                        })
+                    }
+                }
+                continue;
+            }
+        }
+        let fields: Vec<&str> = line
+            .split(delim)
+            .map(|f| f.trim().trim_matches('"'))
+            .collect();
+        let get = |i: usize| {
+            fields.get(i).copied().ok_or(ParseError {
+                line: line_no,
+                message: format!("expected at least {} columns", i + 1),
+            })
+        };
+        let time_text = match di {
+            Some(d) => format!("{} {}", get(d)?, get(ti)?),
+            None => get(ti)?.to_string(),
+        };
+        let time = parse_time(&time_text).ok_or(ParseError {
+            line: line_no,
+            message: format!("unrecognised time {time_text:?}"),
+        })?;
+        let num = |i: usize, what: &str| -> Result<f64, ParseError> {
+            get(i)?
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or(ParseError {
+                    line: line_no,
+                    message: format!("{what} isn't a positive number"),
+                })
+        };
+        let bid = num(bi, "bid")?;
+        let ask = num(ai, "ask")?;
+        if ask < bid {
+            return Err(ParseError {
+                line: line_no,
+                message: format!("ask {ask} is below bid {bid}"),
+            });
+        }
+        ticks.push(Tick { time, bid, ask });
+    }
+    ticks.sort_by_key(|t| t.time);
+    Ok(ticks)
+}
+
+/// Linear-interpolated percentile of sorted values (p in 0..=100).
+pub fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let rank = (p / 100.0) * (sorted.len() - 1) as f64;
+    let lo = rank.floor() as usize;
+    let hi = rank.ceil() as usize;
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo as f64)
+}
+
+fn r2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Stats {
+    pub symbol: String,
+    pub pip_size: f64,
+    pub ticks: usize,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub min: f64,
+    pub median: f64,
+    pub mean: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub max: f64,
+    pub max_at: DateTime<Utc>,
+    /// Share of time (not ticks) the spread was above the threshold, if one was given.
+    pub time_above: Option<f64>,
+}
+
+/// Summary of the spread. Percentiles are per tick; `time_above` weights each
+/// tick by how long it lasted until the next one.
+pub fn stats(symbol: &str, ticks: &[Tick], pip: f64, threshold: Option<f64>) -> Option<Stats> {
+    let first = ticks.first()?;
+    let last = ticks.last()?;
+    let spreads: Vec<f64> = ticks.iter().map(|t| t.spread_pips(pip)).collect();
+    let mut sorted = spreads.clone();
+    sorted.sort_by(f64::total_cmp);
+    let (max_i, max) = spreads
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    let time_above = threshold.map(|limit| {
+        let (mut above, mut total) = (0i64, 0i64);
+        for w in ticks.windows(2) {
+            let dt = (w[1].time - w[0].time).num_milliseconds().max(0);
+            total += dt;
+            if w[0].spread_pips(pip) > limit {
+                above += dt;
+            }
+        }
+        if total == 0 {
+            0.0
+        } else {
+            above as f64 / total as f64
+        }
+    });
+    Some(Stats {
+        symbol: symbol.to_string(),
+        pip_size: pip,
+        ticks: ticks.len(),
+        from: first.time,
+        to: last.time,
+        min: r2(sorted[0]),
+        median: r2(percentile(&sorted, 50.0)),
+        mean: r2(spreads.iter().sum::<f64>() / spreads.len() as f64),
+        p95: r2(percentile(&sorted, 95.0)),
+        p99: r2(percentile(&sorted, 99.0)),
+        max: r2(max),
+        max_at: ticks[max_i].time,
+        time_above,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hour {
+    pub hour: u32,
+    pub ticks: usize,
+    pub median: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+/// Spread by UTC hour of day, for hours that have ticks.
+pub fn by_hour(ticks: &[Tick], pip: f64) -> Vec<Hour> {
+    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); 24];
+    for t in ticks {
+        buckets[t.time.hour() as usize].push(t.spread_pips(pip));
+    }
+    buckets
+        .into_iter()
+        .enumerate()
+        .filter(|(_, b)| !b.is_empty())
+        .map(|(h, mut b)| {
+            b.sort_by(f64::total_cmp);
+            Hour {
+                hour: h as u32,
+                ticks: b.len(),
+                median: r2(percentile(&b, 50.0)),
+                p95: r2(percentile(&b, 95.0)),
+                max: r2(*b.last().unwrap()),
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Episode {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub seconds: f64,
+    pub peak: f64,
+    pub ticks: usize,
+}
+
+/// Stretches where the spread stayed above `limit` pips. An episode ends at the
+/// first tick back at or below the limit. Episodes shorter than `min_seconds` are dropped.
+pub fn episodes(ticks: &[Tick], pip: f64, limit: f64, min_seconds: f64) -> Vec<Episode> {
+    let mut out = Vec::new();
+    let mut current: Option<Episode> = None;
+    for t in ticks {
+        let s = t.spread_pips(pip);
+        match (&mut current, s > limit) {
+            (None, true) => {
+                current = Some(Episode {
+                    start: t.time,
+                    end: t.time,
+                    seconds: 0.0,
+                    peak: s,
+                    ticks: 1,
+                })
+            }
+            (Some(e), true) => {
+                e.end = t.time;
+                e.peak = e.peak.max(s);
+                e.ticks += 1;
+            }
+            (Some(_), false) => {
+                let mut e = current.take().unwrap();
+                e.end = t.time;
+                e.seconds = (e.end - e.start).num_milliseconds() as f64 / 1000.0;
+                e.peak = r2(e.peak);
+                if e.seconds >= min_seconds {
+                    out.push(e);
+                }
+            }
+            (None, false) => {}
+        }
+    }
+    if let Some(mut e) = current {
+        e.seconds = (e.end - e.start).num_milliseconds() as f64 / 1000.0;
+        e.peak = r2(e.peak);
+        if e.seconds >= min_seconds {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// Keeps ticks on or after `from` and before the day after `to`.
+pub fn filter_dates(ticks: Vec<Tick>, from: Option<NaiveDate>, to: Option<NaiveDate>) -> Vec<Tick> {
+    ticks
+        .into_iter()
+        .filter(|t| {
+            from.is_none_or(|d| t.time.date_naive() >= d)
+                && to.is_none_or(|d| t.time.date_naive() <= d)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn t(s: &str) -> DateTime<Utc> {
+        parse_time(s).unwrap()
+    }
+
+    #[test]
+    fn pip_sizes() {
+        assert_eq!(pip_size("EURUSD"), 0.0001);
+        assert_eq!(pip_size("usd/jpy"), 0.01);
+        assert_eq!(pip_size("EURJPY.raw"), 0.01);
+        assert_eq!(pip_size("XAUUSD"), 0.1);
+        assert_eq!(pip_size("XAGUSD"), 0.01);
+    }
+
+    #[test]
+    fn spreads_in_pips() {
+        let tick = Tick {
+            time: t("2026-12-01 10:00:00"),
+            bid: 1.10000,
+            ask: 1.10012,
+        };
+        assert!((tick.spread_pips(pip_size("EURUSD")) - 1.2).abs() < 1e-9);
+        let jpy = Tick {
+            time: tick.time,
+            bid: 151.200,
+            ask: 151.215,
+        };
+        assert!((jpy.spread_pips(pip_size("USDJPY")) - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn symbols() {
+        assert_eq!(normalize_symbol("eur/usd"), "EURUSD");
+        assert_eq!(normalize_symbol("EUR_USD"), "EURUSD");
+        assert_eq!(
+            symbol_from_filename("EURUSD_Ticks_01.12.2026-01.12.2026.csv").as_deref(),
+            Some("EURUSD")
+        );
+        assert_eq!(
+            symbol_from_filename("HISTDATA_COM_ASCII_GBPJPY_T202612.csv").as_deref(),
+            Some("GBPJPY")
+        );
+        assert_eq!(symbol_from_filename("ticks.csv"), None);
+    }
+
+    #[test]
+    fn time_formats() {
+        let want = Utc.with_ymd_and_hms(2026, 12, 1, 13, 30, 5).unwrap()
+            + chrono::Duration::milliseconds(250);
+        for s in [
+            "2026-12-01T13:30:05.250Z",
+            "2026-12-01 13:30:05.250",
+            "01.12.2026 13:30:05.250",
+            "20261201 133005250",
+            "2026.12.01 13:30:05.250",
+            "1796131805250",
+            "01.12.2026 13:30:05.250 GMT",
+        ] {
+            assert_eq!(parse_time(s), Some(want), "{s}");
+        }
+        assert_eq!(parse_time("2026-12-01T14:30:05.250+01:00"), Some(want));
+        assert_eq!(parse_time("yesterday"), None);
+    }
+
+    #[test]
+    fn reads_dukascopy_with_ask_before_bid() {
+        let csv = "Gmt time,Ask,Bid,AskVolume,BidVolume\n01.12.2026 00:00:00.120,1.05012,1.05000,1.2,0.9\n01.12.2026 00:00:01.000,1.05013,1.05003,1,1\n";
+        let ticks = read_ticks(Cursor::new(csv)).unwrap();
+        assert_eq!(ticks.len(), 2);
+        assert_eq!(ticks[0].bid, 1.05000);
+        assert_eq!(ticks[0].ask, 1.05012);
+    }
+
+    #[test]
+    fn reads_headerless_histdata() {
+        let csv = "20261201 000000123,1.0500,1.0501,0\n20261201 000001000,1.0502,1.0503,0\n";
+        let ticks = read_ticks(Cursor::new(csv)).unwrap();
+        assert_eq!(ticks[1].ask, 1.0503);
+    }
+
+    #[test]
+    fn reads_split_date_time_and_semicolons() {
+        let csv = "Date;Time;Bid;Ask\n2026.12.01;10:00:00;1.2;1.2002\n";
+        let ticks = read_ticks(Cursor::new(csv)).unwrap();
+        assert_eq!(ticks[0].time, t("2026-12-01 10:00:00"));
+    }
+
+    #[test]
+    fn reports_bad_rows_with_line_numbers() {
+        let err = read_ticks(Cursor::new(
+            "time,bid,ask\n2026-12-01 10:00:00,1.1,1.2\n2026-12-01 10:00:01,1.3,1.2\n",
+        ))
+        .unwrap_err();
+        assert_eq!(err.line, 3);
+        assert!(err.message.contains("below bid"));
+        assert!(read_ticks(Cursor::new("bid,ask\n1,2\n"))
+            .unwrap_err()
+            .message
+            .contains("no time column"));
+        assert!(read_ticks(Cursor::new("time,bid,ask\nsoon,1,2\n"))
+            .unwrap_err()
+            .message
+            .contains("unrecognised time"));
+    }
+
+    #[test]
+    fn percentiles() {
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(percentile(&v, 50.0), 3.0);
+        assert_eq!(percentile(&v, 95.0), 4.8);
+        assert_eq!(percentile(&v, 0.0), 1.0);
+        assert!(percentile(&[], 50.0).is_nan());
+    }
+
+    fn ticks(spec: &[(&str, f64)]) -> Vec<Tick> {
+        spec.iter()
+            .map(|(time, pips)| Tick {
+                time: t(time),
+                bid: 1.0,
+                ask: 1.0 + pips * 0.0001,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stats_and_time_above() {
+        let tk = ticks(&[
+            ("2026-12-01 10:00:00", 1.0),
+            ("2026-12-01 10:00:30", 5.0),
+            ("2026-12-01 10:00:40", 1.0),
+            ("2026-12-01 10:01:00", 1.0),
+        ]);
+        let s = stats("EURUSD", &tk, 0.0001, Some(2.0)).unwrap();
+        assert_eq!((s.ticks, s.min, s.median, s.max), (4, 1.0, 1.0, 5.0));
+        assert_eq!(s.max_at, t("2026-12-01 10:00:30"));
+        assert_eq!(s.mean, 2.0);
+        // above 2 pips for 10 of 60 seconds
+        assert!((s.time_above.unwrap() - 10.0 / 60.0).abs() < 1e-9);
+        assert!(stats("X", &[], 0.0001, None).is_none());
+    }
+
+    #[test]
+    fn hours() {
+        let tk = ticks(&[
+            ("2026-12-01 21:59:00", 1.0),
+            ("2026-12-01 22:00:00", 6.0),
+            ("2026-12-01 22:05:00", 4.0),
+        ]);
+        let h = by_hour(&tk, 0.0001);
+        assert_eq!(h.len(), 2);
+        assert_eq!(
+            (h[1].hour, h[1].ticks, h[1].median, h[1].max),
+            (22, 2, 5.0, 6.0)
+        );
+    }
+
+    #[test]
+    fn episode_detection() {
+        let tk = ticks(&[
+            ("2026-12-01 13:29:50", 1.0),
+            ("2026-12-01 13:30:00", 4.0),
+            ("2026-12-01 13:30:20", 7.5),
+            ("2026-12-01 13:31:00", 1.2),
+            ("2026-12-01 14:00:00", 3.0),
+            ("2026-12-01 14:00:01", 1.0),
+            ("2026-12-01 22:00:00", 9.0),
+        ]);
+        let eps = episodes(&tk, 0.0001, 2.0, 0.0);
+        assert_eq!(eps.len(), 3);
+        assert_eq!(
+            (
+                eps[0].start,
+                eps[0].end,
+                eps[0].seconds,
+                eps[0].peak,
+                eps[0].ticks
+            ),
+            (
+                t("2026-12-01 13:30:00"),
+                t("2026-12-01 13:31:00"),
+                60.0,
+                7.5,
+                2
+            )
+        );
+        assert_eq!(
+            eps[2].seconds, 0.0,
+            "an episode still open at the end of the data has no length yet"
+        );
+        assert_eq!(
+            episodes(&tk, 0.0001, 2.0, 5.0).len(),
+            1,
+            "short blips are dropped"
+        );
+    }
+
+    #[test]
+    fn date_filter() {
+        let tk = ticks(&[
+            ("2026-11-30 23:59:59", 1.0),
+            ("2026-12-01 00:00:00", 1.0),
+            ("2026-12-02 12:00:00", 1.0),
+        ]);
+        let d = |s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+        assert_eq!(filter_dates(tk.clone(), d("2026-12-01"), None).len(), 2);
+        assert_eq!(filter_dates(tk, d("2026-12-01"), d("2026-12-01")).len(), 1);
+    }
+}
