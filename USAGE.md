@@ -93,7 +93,7 @@ Spreads are in **pips**: 0.0001 for most pairs, 0.01 for JPY pairs and silver, 0
 ## Development
 
 ```bash
-cargo test     # 13 unit tests + 6 end-to-end tests on the sample day
+cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 python3 scripts/make_sample.py   # regenerate the sample file
