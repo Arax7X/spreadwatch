@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.2.0 - 2026-12-26
+
+SpreadWatch now analyses tick data files instead of quotes typed in by hand.
+
+### Added
+- `stats`: percentiles (median, p95, p99), mean, min, max with its time, and the share of time above a threshold.
+- `hours`: spread by UTC hour of day.
+- `episodes`: stretches where the spread stayed above a limit, widest first.
+- Reads Dukascopy, HistData and generic CSV tick files, finding columns by header name.
+- Correct pip sizes for JPY pairs, gold and silver, with a `--pip` override.
+- Date filters, several input files, and JSON output.
+- A sample day of EURUSD ticks for trying it out.
+
+### Fixed
+- Spreads were labelled "pipettes" but calculated in pips, and JPY pairs and metals came out 100× too large.
+
+### Removed
+- `record`, `latest` and `summary`, which needed every quote typed in by hand.
+
+## 0.1.0
+
+- Manual quote recording with a threshold alert.
