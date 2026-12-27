@@ -102,3 +102,7 @@ python3 scripts/make_sample.py   # regenerate the sample file
 ## License
 
 MIT
+
+## By weekday
+
+`spreadwatch days ticks.csv` shows the spread for each day of the week.
