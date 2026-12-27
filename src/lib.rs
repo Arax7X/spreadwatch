@@ -5,7 +5,7 @@
 //! instrument, and summarises it: percentiles, spreads by hour of day, and
 //! episodes where the spread stayed above a limit.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use serde::Serialize;
 use std::io::BufRead;
 
@@ -331,6 +331,39 @@ pub fn by_hour(ticks: &[Tick], pip: f64) -> Vec<Hour> {
             b.sort_by(f64::total_cmp);
             Hour {
                 hour: h as u32,
+                ticks: b.len(),
+                median: r2(percentile(&b, 50.0)),
+                p95: r2(percentile(&b, 95.0)),
+                max: r2(*b.last().unwrap()),
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Day {
+    pub day: &'static str,
+    pub ticks: usize,
+    pub median: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+/// Spread by UTC weekday, Monday first, for days that have ticks.
+pub fn by_weekday(ticks: &[Tick], pip: f64) -> Vec<Day> {
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let mut buckets: [Vec<f64>; 7] = Default::default();
+    for t in ticks {
+        buckets[t.time.weekday().num_days_from_monday() as usize].push(t.spread_pips(pip));
+    }
+    NAMES
+        .into_iter()
+        .zip(buckets)
+        .filter(|(_, b)| !b.is_empty())
+        .map(|(day, mut b)| {
+            b.sort_by(f64::total_cmp);
+            Day {
+                day,
                 ticks: b.len(),
                 median: r2(percentile(&b, 50.0)),
                 p95: r2(percentile(&b, 95.0)),

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `by_weekday` gives the spread for each day of the week.
+
 ## 0.2.0 - 2026-12-26
 
 SpreadWatch now analyses tick data files instead of quotes typed in by hand.
