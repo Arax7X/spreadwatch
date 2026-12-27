@@ -106,3 +106,9 @@ MIT
 ## By weekday
 
 `spreadwatch days ticks.csv` shows the spread for each day of the week.
+
+## Sessions
+
+```sh
+spreadwatch stats EURUSD.csv --hours 7-16
+```
