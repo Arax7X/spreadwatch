@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
 use spreadwatch::{
-    by_hour, episodes, filter_dates, normalize_symbol, pip_size, read_ticks, stats,
+    by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks, stats,
     symbol_from_filename, Tick,
 };
 use std::fs::File;
@@ -32,6 +32,11 @@ enum Commands {
     },
     /// Spread by hour of day (UTC)
     Hours {
+        #[command(flatten)]
+        input: Input,
+    },
+    /// Spread by weekday (UTC)
+    Days {
         #[command(flatten)]
         input: Input,
     },
@@ -132,6 +137,7 @@ fn main() -> ExitCode {
             load(input).map(|l| cmd_stats(&l, *threshold, cli.json))
         }
         Commands::Hours { input } => load(input).map(|l| cmd_hours(&l, cli.json)),
+        Commands::Days { input } => load(input).map(|l| cmd_days(&l, cli.json)),
         Commands::Episodes {
             input,
             threshold,
@@ -200,6 +206,26 @@ fn cmd_hours(l: &Loaded, json: bool) {
             h.p95,
             h.max,
             thousands(h.ticks)
+        );
+    }
+}
+
+fn cmd_days(l: &Loaded, json: bool) {
+    let days = by_weekday(&l.ticks, l.pip);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&days).unwrap());
+        return;
+    }
+    println!("{}  spread in pips by weekday (UTC)\n", bold(&l.symbol));
+    println!("  day  median    p95    max  ticks");
+    for d in &days {
+        println!(
+            "  {} {:>7.2} {:>6.2} {:>6.2} {:>6}",
+            d.day,
+            d.median,
+            d.p95,
+            d.max,
+            thousands(d.ticks)
         );
     }
 }

@@ -150,3 +150,10 @@ fn bad_files_report_the_line() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("line 3: bid isn't a positive number"));
 }
+
+#[test]
+fn days_splits_by_weekday() {
+    let v = json(&["days", SAMPLE]);
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert!(v[0]["ticks"].as_u64().unwrap() > 10_000);
+}
