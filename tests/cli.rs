@@ -169,3 +169,21 @@ fn hours_filter_splits_the_day() {
     assert_eq!(count("7-16") + count("16-7"), all);
     assert!(!run(&["stats", SAMPLE, "--hours", "7-7"]).status.success());
 }
+
+#[test]
+fn hours_can_be_exported_as_csv() {
+    let file = std::env::temp_dir().join(format!("EURUSD-{}.csv", std::process::id()));
+    std::fs::write(&file, "time,bid,ask\n2026-01-05 09:00:00,1.1000,1.1001\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_spreadwatch"))
+        .args([
+            "hours",
+            file.to_str().unwrap(),
+            "--symbol",
+            "EURUSD",
+            "--csv",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.starts_with("hour,median,p95,max,ticks\n9,"), "{text}");
+}

@@ -34,6 +34,9 @@ enum Commands {
     Hours {
         #[command(flatten)]
         input: Input,
+        /// Print CSV for spreadsheets
+        #[arg(long, conflicts_with = "json")]
+        csv: bool,
     },
     /// Spread by weekday (UTC)
     Days {
@@ -160,7 +163,19 @@ fn main() -> ExitCode {
         Commands::Stats { input, threshold } => {
             load(input).map(|l| cmd_stats(&l, *threshold, cli.json))
         }
-        Commands::Hours { input } => load(input).map(|l| cmd_hours(&l, cli.json)),
+        Commands::Hours { input, csv } => load(input).map(|l| {
+            if *csv {
+                println!("hour,median,p95,max,ticks");
+                for h in by_hour(&l.ticks, l.pip) {
+                    println!(
+                        "{},{:.2},{:.2},{:.2},{}",
+                        h.hour, h.median, h.p95, h.max, h.ticks
+                    );
+                }
+            } else {
+                cmd_hours(&l, cli.json)
+            }
+        }),
         Commands::Days { input } => load(input).map(|l| cmd_days(&l, cli.json)),
         Commands::Episodes {
             input,
