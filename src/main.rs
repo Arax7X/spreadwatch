@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Timelike};
 use clap::{Args, Parser, Subcommand};
 use spreadwatch::{
     by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks, stats,
@@ -73,6 +73,20 @@ struct Input {
     /// Last day to include (YYYY-MM-DD, UTC)
     #[arg(long)]
     to: Option<NaiveDate>,
+    /// Hours of the day to include (UTC), such as 7-16 for London
+    #[arg(long, value_parser = hour_range)]
+    hours: Option<(u32, u32)>,
+}
+
+/// "7-16" is 07:00 up to 16:00; "22-2" runs past midnight.
+fn hour_range(text: &str) -> Result<(u32, u32), String> {
+    let parsed = text
+        .split_once('-')
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+    match parsed {
+        Some((from, to)) if from < 24 && to <= 24 && from != to => Ok((from, to)),
+        _ => Err("use two hours such as 7-16".into()),
+    }
 }
 
 struct Loaded {
@@ -103,7 +117,17 @@ fn load(input: &Input) -> Result<Loaded, String> {
         ticks.append(&mut t);
     }
     ticks.sort_by_key(|t| t.time);
-    let ticks = filter_dates(ticks, input.from, input.to);
+    let mut ticks = filter_dates(ticks, input.from, input.to);
+    if let Some((from, to)) = input.hours {
+        ticks.retain(|t| {
+            let hour = t.time.hour();
+            if from < to {
+                hour >= from && hour < to
+            } else {
+                hour >= from || hour < to
+            }
+        });
+    }
     if ticks.is_empty() {
         return Err("No ticks in the chosen files and dates.".into());
     }
