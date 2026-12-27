@@ -112,3 +112,7 @@ MIT
 ```sh
 spreadwatch stats EURUSD.csv --hours 7-16
 ```
+
+## Spreadsheet export
+
+`spreadwatch hours ticks.csv --csv` prints the hourly table as CSV.
