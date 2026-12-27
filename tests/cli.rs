@@ -157,3 +157,15 @@ fn days_splits_by_weekday() {
     assert_eq!(v.as_array().unwrap().len(), 1);
     assert!(v[0]["ticks"].as_u64().unwrap() > 10_000);
 }
+
+#[test]
+fn hours_filter_splits_the_day() {
+    let count = |range: &str| {
+        json(&["stats", SAMPLE, "--hours", range])["ticks"]
+            .as_u64()
+            .unwrap()
+    };
+    let all = json(&["stats", SAMPLE])["ticks"].as_u64().unwrap();
+    assert_eq!(count("7-16") + count("16-7"), all);
+    assert!(!run(&["stats", SAMPLE, "--hours", "7-7"]).status.success());
+}
