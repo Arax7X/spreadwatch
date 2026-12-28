@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A weekend or other market closure no longer counts as time with a wide spread.
 - MetaTrader 5 tick exports are read, including rows where only the bid or the ask changed.
 - `days` command.
 - `by_weekday` gives the spread for each day of the week.

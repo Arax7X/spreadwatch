@@ -253,6 +253,13 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
     Ok(ticks)
 }
 
+/// A silence longer than this is a closed market, not a price that stayed put.
+const MAX_GAP_MS: i64 = 30 * 60 * 1000;
+
+fn gap_ms(from: &DateTime<Utc>, to: &DateTime<Utc>) -> i64 {
+    (*to - *from).num_milliseconds().max(0)
+}
+
 /// Linear-interpolated percentile of sorted values (p in 0..=100).
 pub fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
@@ -303,7 +310,10 @@ pub fn stats(symbol: &str, ticks: &[Tick], pip: f64, threshold: Option<f64>) -> 
     let time_above = threshold.map(|limit| {
         let (mut above, mut total) = (0i64, 0i64);
         for w in ticks.windows(2) {
-            let dt = (w[1].time - w[0].time).num_milliseconds().max(0);
+            let dt = gap_ms(&w[0].time, &w[1].time);
+            if dt > MAX_GAP_MS {
+                continue;
+            }
             total += dt;
             if w[0].spread_pips(pip) > limit {
                 above += dt;
@@ -413,6 +423,14 @@ pub fn episodes(ticks: &[Tick], pip: f64, limit: f64, min_seconds: f64) -> Vec<E
     let mut current: Option<Episode> = None;
     for t in ticks {
         let s = t.spread_pips(pip);
+        // Close an episode at its last tick when the market went quiet.
+        if let Some(mut e) = current.take_if(|e| gap_ms(&e.end, &t.time) > MAX_GAP_MS) {
+            e.seconds = gap_ms(&e.start, &e.end) as f64 / 1000.0;
+            e.peak = r2(e.peak);
+            if e.seconds >= min_seconds {
+                out.push(e);
+            }
+        }
         match (&mut current, s > limit) {
             (None, true) => {
                 current = Some(Episode {
@@ -676,6 +694,24 @@ mod tests {
             1,
             "short blips are dropped"
         );
+    }
+
+    #[test]
+    fn a_weekend_is_not_a_wide_spread() {
+        let tk = ticks(&[
+            ("2026-12-04 21:58:00", 1.0),
+            ("2026-12-04 21:59:00", 9.0),
+            ("2026-12-04 21:59:30", 9.0),
+            ("2026-12-06 22:00:00", 1.0),
+            ("2026-12-06 22:01:00", 1.0),
+        ]);
+        let eps = episodes(&tk, 0.0001, 2.0, 0.0);
+        assert_eq!((eps.len(), eps[0].seconds), (1, 30.0));
+        let share = stats("EURUSD", &tk, 0.0001, Some(2.0))
+            .unwrap()
+            .time_above
+            .unwrap();
+        assert!((share - 30.0 / 150.0).abs() < 1e-9, "{share}");
     }
 
     #[test]

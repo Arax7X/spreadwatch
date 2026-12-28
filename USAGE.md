@@ -121,3 +121,8 @@ spreadwatch stats EURUSD.csv --hours 7-16
 
 Export ticks from the Symbols window and pass the file as it is. A row with only a bid or only an
 ask keeps the other side from the row before.
+
+## Market closures
+
+A silence of more than 30 minutes is treated as a closed market. It ends an episode and is left
+out of the share of time above the limit.
