@@ -121,7 +121,15 @@ fn delimiter(line: &str) -> char {
         .unwrap_or(',')
 }
 
-fn positive(text: &str) -> Option<f64> {
+/// `decimal_comma` is for semicolon and tab files, where a comma cannot split columns.
+fn positive(text: &str, decimal_comma: bool) -> Option<f64> {
+    let dotted;
+    let text = if decimal_comma && text.matches(',').count() == 1 && !text.contains('.') {
+        dotted = text.replace(',', ".");
+        &dotted
+    } else {
+        text
+    };
     text.parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -216,7 +224,7 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
             message: format!("unrecognised time {time_text:?}"),
         })?;
         let num = |i: usize, what: &str| -> Result<f64, ParseError> {
-            positive(get(i)?).ok_or(ParseError {
+            positive(get(i)?, delim != ',').ok_or(ParseError {
                 line: line_no,
                 message: format!("{what} isn't a positive number"),
             })
@@ -603,6 +611,14 @@ mod tests {
             sides,
             [(1.0500, 1.0502), (1.0501, 1.0502), (1.0503, 1.0506)]
         );
+    }
+
+    #[test]
+    fn reads_decimal_commas_outside_comma_files() {
+        let csv = "time;bid;ask\n2026-12-01 10:00:00;1,0500;1,0502\n";
+        let ticks = read_ticks(Cursor::new(csv)).unwrap();
+        assert_eq!((ticks[0].bid, ticks[0].ask), (1.0500, 1.0502));
+        assert!(read_ticks(Cursor::new("time;bid;ask\n2026-12-01 10:00:00;1.050,0;2\n")).is_err());
     }
 
     #[test]
