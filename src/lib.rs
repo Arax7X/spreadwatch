@@ -121,6 +121,12 @@ fn delimiter(line: &str) -> char {
         .unwrap_or(',')
 }
 
+fn positive(text: &str) -> Option<f64> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
 /// Reads ticks from CSV text. Columns are found by header name (`time`/`date`/
 /// `timestamp`, `bid`, `ask`) in any order; without a header the order is
 /// time, bid, ask. Separate date and time columns are joined.
@@ -130,6 +136,9 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
     let (mut ti, mut di, mut bi, mut ai): (usize, Option<usize>, usize, usize) = (0, None, 1, 2);
     let mut delim = ',';
     let mut first = true;
+    // MetaTrader 5 leaves a side empty when it did not change.
+    let mut metatrader = false;
+    let (mut last_bid, mut last_ask) = (None, None);
 
     for (n, line) in lines {
         let line_no = n + 1;
@@ -146,8 +155,9 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
             delim = delimiter(line);
             let cols: Vec<String> = line
                 .split(delim)
-                .map(|c| c.trim().trim_matches('"').to_lowercase())
+                .map(|c| c.trim().trim_matches(['"', '<', '>']).to_lowercase())
                 .collect();
+            metatrader = line.contains("<BID>") && line.contains("<ASK>");
             let has_header =
                 cols.iter().any(|c| c.contains("bid")) && cols.iter().any(|c| c.contains("ask"));
             if has_header {
@@ -206,17 +216,31 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
             message: format!("unrecognised time {time_text:?}"),
         })?;
         let num = |i: usize, what: &str| -> Result<f64, ParseError> {
-            get(i)?
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .ok_or(ParseError {
-                    line: line_no,
-                    message: format!("{what} isn't a positive number"),
-                })
+            positive(get(i)?).ok_or(ParseError {
+                line: line_no,
+                message: format!("{what} isn't a positive number"),
+            })
         };
-        let bid = num(bi, "bid")?;
-        let ask = num(ai, "ask")?;
+        let (bid, ask, carried) = if metatrader {
+            let given = |i: usize| fields.get(i).is_some_and(|f| !f.is_empty());
+            let (has_bid, has_ask) = (given(bi), given(ai));
+            if has_bid {
+                last_bid = Some(num(bi, "bid")?);
+            }
+            if has_ask {
+                last_ask = Some(num(ai, "ask")?);
+            }
+            // Rows with only a trade, or before both sides are known, say nothing.
+            match (last_bid, last_ask) {
+                (Some(bid), Some(ask)) if has_bid || has_ask => (bid, ask, !(has_bid && has_ask)),
+                _ => continue,
+            }
+        } else {
+            (num(bi, "bid")?, num(ai, "ask")?, false)
+        };
+        if ask < bid && carried {
+            continue; // the old side is out of date until the next row
+        }
         if ask < bid {
             return Err(ParseError {
                 line: line_no,
@@ -544,6 +568,23 @@ mod tests {
             .unwrap_err()
             .message
             .contains("unrecognised time"));
+    }
+
+    #[test]
+    fn reads_metatrader_exports_with_one_sided_rows() {
+        let csv = "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\n\
+                   2026.12.01\t00:00:00.000\t1.0500\t\t\t\t2\n\
+                   2026.12.01\t00:00:01.000\t\t1.0502\t\t\t4\n\
+                   2026.12.01\t00:00:02.000\t1.0501\n\
+                   2026.12.01\t00:00:03.000\t\t\t1.0501\t5\t8\n\
+                   2026.12.01\t00:00:04.000\t1.0503\t\t\t\t2\n\
+                   2026.12.01\t00:00:05.000\t1.0503\t1.0506\t\t\t6\n";
+        let ticks = read_ticks(Cursor::new(csv)).unwrap();
+        let sides: Vec<_> = ticks.iter().map(|t| (t.bid, t.ask)).collect();
+        assert_eq!(
+            sides,
+            [(1.0500, 1.0502), (1.0501, 1.0502), (1.0503, 1.0506)]
+        );
     }
 
     #[test]

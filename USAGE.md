@@ -116,3 +116,8 @@ spreadwatch stats EURUSD.csv --hours 7-16
 ## Spreadsheet export
 
 `spreadwatch hours ticks.csv --csv` prints the hourly table as CSV.
+
+## MetaTrader 5
+
+Export ticks from the Symbols window and pass the file as it is. A row with only a bid or only an
+ask keeps the other side from the row before.
