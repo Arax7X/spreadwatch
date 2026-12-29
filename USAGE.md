@@ -126,3 +126,9 @@ ask keeps the other side from the row before.
 
 A silence of more than 30 minutes is treated as a closed market. It ends an episode and is left
 out of the share of time above the limit.
+
+## Broker clocks
+
+Times without a zone are read as UTC. If the file's clock is different, say how many hours it is
+ahead, so hours and sessions come out right: `--utc-offset 2` for a broker at UTC+2, `--utc-offset -5`
+for HistData. If the broker moved its clock for summer time, run each part on its own.

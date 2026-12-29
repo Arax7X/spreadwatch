@@ -1,8 +1,8 @@
-use chrono::{NaiveDate, Timelike};
+use chrono::{NaiveDate, TimeDelta, Timelike};
 use clap::{Args, Parser, Subcommand};
 use spreadwatch::{
-    by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks, stats,
-    symbol_from_filename, Tick,
+    by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks_ahead,
+    stats, symbol_from_filename, Tick,
 };
 use std::fs::File;
 use std::io::{BufReader, IsTerminal};
@@ -70,6 +70,10 @@ struct Input {
     /// Pip size override, e.g. 0.01 for a broker that quotes gold that way
     #[arg(long)]
     pip: Option<f64>,
+    /// Hours the file's clock is ahead of UTC, such as 2 for many MetaTrader
+    /// brokers or -5 for HistData. Times that say their own zone are not moved
+    #[arg(long, value_name = "HOURS", value_parser = utc_offset, allow_hyphen_values = true)]
+    utc_offset: Option<TimeDelta>,
     /// First day to include (YYYY-MM-DD, UTC)
     #[arg(long)]
     from: Option<NaiveDate>,
@@ -79,6 +83,15 @@ struct Input {
     /// Hours of the day to include (UTC), such as 7-16 for London
     #[arg(long, value_parser = hour_range)]
     hours: Option<(u32, u32)>,
+}
+
+fn utc_offset(text: &str) -> Result<TimeDelta, String> {
+    match text.parse::<f64>() {
+        Ok(hours) if (-14.0..=14.0).contains(&hours) => {
+            Ok(TimeDelta::minutes((hours * 60.0).round() as i64))
+        }
+        _ => Err("use hours from -14 to 14, such as 2 or -5".into()),
+    }
 }
 
 /// "7-16" is 07:00 up to 16:00; "22-2" runs past midnight.
@@ -133,8 +146,9 @@ fn load(input: &Input) -> Result<Loaded, String> {
     let mut ticks = Vec::new();
     for f in &input.files {
         let file = File::open(f).map_err(|e| format!("Couldn't open {}: {e}", f.display()))?;
-        let mut t =
-            read_ticks(BufReader::new(file)).map_err(|e| format!("{}: {e}", f.display()))?;
+        let ahead = input.utc_offset.unwrap_or_default();
+        let mut t = read_ticks_ahead(BufReader::new(file), ahead)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
         ticks.append(&mut t);
     }
     ticks.sort_by_key(|t| t.time);

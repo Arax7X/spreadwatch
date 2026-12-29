@@ -5,7 +5,7 @@
 //! instrument, and summarises it: percentiles, spreads by hour of day, and
 //! episodes where the spread stayed above a limit.
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Timelike, Utc};
 use serde::Serialize;
 use std::io::BufRead;
 
@@ -81,6 +81,12 @@ impl std::fmt::Display for ParseError {
 
 /// Parses timestamps found in common tick exports. Times without a zone are UTC.
 pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+    parse_time_ahead(s, TimeDelta::zero())
+}
+
+/// Like [`parse_time`], for a clock that runs `ahead` of UTC, as broker servers do.
+/// Times that say their own zone are left as they are.
+fn parse_time_ahead(s: &str, ahead: TimeDelta) -> Option<DateTime<Utc>> {
     let s = s.trim().trim_matches('"');
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Some(t.with_timezone(&Utc));
@@ -115,9 +121,14 @@ pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
         .trim_end_matches(" GMT")
         .trim_end_matches(" UTC")
         .trim_end_matches('Z');
+    let ahead = if cleaned == s {
+        ahead
+    } else {
+        TimeDelta::zero()
+    };
     for f in FORMATS {
         if let Ok(t) = NaiveDateTime::parse_from_str(cleaned, f) {
-            return Some(Utc.from_utc_datetime(&t));
+            return Some(Utc.from_utc_datetime(&t) - ahead);
         }
     }
     None
@@ -148,6 +159,11 @@ fn positive(text: &str, decimal_comma: bool) -> Option<f64> {
 /// `timestamp`, `bid`, `ask`) in any order; without a header the order is
 /// time, bid, ask. Separate date and time columns are joined.
 pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
+    read_ticks_ahead(reader, TimeDelta::zero())
+}
+
+/// [`read_ticks`] for a file whose times run `ahead` of UTC.
+pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<Tick>, ParseError> {
     let lines = reader.lines().enumerate();
     let mut ticks = Vec::new();
     let (mut ti, mut di, mut bi, mut ai): (usize, Option<usize>, usize, usize) = (0, None, 1, 2);
@@ -228,7 +244,7 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
             Some(d) => format!("{} {}", get(d)?, get(ti)?),
             None => get(ti)?.to_string(),
         };
-        let time = parse_time(&time_text).ok_or(ParseError {
+        let time = parse_time_ahead(&time_text, ahead).ok_or(ParseError {
             line: line_no,
             message: format!("unrecognised time {time_text:?}"),
         })?;
@@ -767,6 +783,24 @@ mod local_time_export {
         assert_eq!(
             parse_time("01.12.2026 23:00:00.000 GMT-0500"),
             parse_time("2026-12-02 04:00:00")
+        );
+    }
+}
+
+#[cfg(test)]
+mod broker_clock {
+    use super::*;
+
+    #[test]
+    fn only_times_without_a_zone_are_moved() {
+        let ahead = TimeDelta::hours(2);
+        let text = "time,bid,ask\n2026.12.01 09:00:00,1.1,1.2\n2026-12-01T09:00:00+00:00,1.1,1.2\n";
+        let ticks = read_ticks_ahead(text.as_bytes(), ahead).unwrap();
+        assert_eq!(ticks[0].time, parse_time("2026-12-01 07:00:00").unwrap());
+        assert_eq!(ticks[1].time, parse_time("2026-12-01 09:00:00").unwrap());
+        assert_eq!(
+            parse_time_ahead("2026-12-01 09:00:00Z", ahead),
+            parse_time("2026-12-01 09:00:00")
         );
     }
 }
