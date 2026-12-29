@@ -102,6 +102,15 @@ pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
         "%Y%m%d %H%M%S",
         "%Y/%m/%d %H:%M:%S%.f",
     ];
+    // Dukascopy's "Local time" export ends each time with its zone: GMT+0200.
+    if let Some((local, offset)) = s.split_once(" GMT") {
+        if offset.starts_with(['+', '-']) {
+            let text = format!("{local} {offset}");
+            return DateTime::parse_from_str(&text, "%d.%m.%Y %H:%M:%S%.f %z")
+                .ok()
+                .map(|t| t.with_timezone(&Utc));
+        }
+    }
     let cleaned = s
         .trim_end_matches(" GMT")
         .trim_end_matches(" UTC")
@@ -740,5 +749,24 @@ mod tests {
         let d = |s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
         assert_eq!(filter_dates(tk.clone(), d("2026-12-01"), None).len(), 2);
         assert_eq!(filter_dates(tk, d("2026-12-01"), d("2026-12-01")).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod local_time_export {
+    use super::*;
+
+    #[test]
+    fn the_written_offset_is_taken_off() {
+        let text = "Local time,Ask,Bid\n01.12.2026 09:00:11.276 GMT+0200,1.05245,1.05233\n";
+        let ticks = read_ticks(text.as_bytes()).unwrap();
+        assert_eq!(
+            ticks[0].time,
+            parse_time("2026-12-01 07:00:11.276").unwrap()
+        );
+        assert_eq!(
+            parse_time("01.12.2026 23:00:00.000 GMT-0500"),
+            parse_time("2026-12-02 04:00:00")
+        );
     }
 }

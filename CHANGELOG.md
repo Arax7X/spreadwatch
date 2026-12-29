@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Dukascopy exports in local time (`GMT+0200` after each time) are read.
 - Semicolon and tab files may write prices with a decimal comma, such as `1,0500`.
 - A weekend or other market closure no longer counts as time with a wide spread.
 - MetaTrader 5 tick exports are read, including rows where only the bid or the ask changed.
