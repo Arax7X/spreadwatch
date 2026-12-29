@@ -15,9 +15,16 @@ use std::io::BufRead;
 /// Brokers differ for metals and indices, so the CLI lets you override it.
 pub fn pip_size(symbol: &str) -> f64 {
     let s = normalize_symbol(symbol);
-    if s.starts_with("XAU") {
+    // Brokers add suffixes such as USDJPYm, so the quote currency is read by position.
+    let quote = s.get(3..6).unwrap_or("");
+    if s.starts_with("XAU") || s.starts_with("GOLD") {
         0.1
-    } else if s.starts_with("XAG") || s.ends_with("JPY") {
+    } else if s.starts_with("XAG")
+        || s.starts_with("SILVER")
+        || s.ends_with("JPY")
+        || quote == "JPY"
+        || quote == "HUF"
+    {
         0.01
     } else {
         0.0001
@@ -42,8 +49,9 @@ pub fn symbol_from_filename(name: &str) -> Option<String> {
         .collect();
     letters
         .split_whitespace()
-        .find(|w| w.len() == 6 && is_known(w))
-        .map(String::from)
+        // One extra letter is a broker's suffix, as in EURUSDm.
+        .find(|w| (6..=7).contains(&w.len()) && is_known(&w[..6]))
+        .map(|w| w[..6].to_string())
 }
 
 fn is_known(code: &str) -> bool {
@@ -801,6 +809,24 @@ mod broker_clock {
         assert_eq!(
             parse_time_ahead("2026-12-01 09:00:00Z", ahead),
             parse_time("2026-12-01 09:00:00")
+        );
+    }
+}
+
+#[cfg(test)]
+mod broker_suffixes {
+    use super::*;
+
+    #[test]
+    fn pip_size_ignores_the_suffix() {
+        for symbol in ["USDJPYm", "usdjpy-ecn", "EURJPY_i", "EURHUF", "SILVER"] {
+            assert_eq!(pip_size(symbol), 0.01, "{symbol}");
+        }
+        assert_eq!(pip_size("GOLD"), 0.1);
+        assert_eq!(pip_size("EURUSDm"), 0.0001);
+        assert_eq!(
+            symbol_from_filename("USDJPYm_2026.csv").as_deref(),
+            Some("USDJPY")
         );
     }
 }
