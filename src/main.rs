@@ -98,14 +98,32 @@ struct Loaded {
     ticks: Vec<Tick>,
 }
 
+/// The one instrument the file names mention. Mixing two would make every number wrong.
+fn guess_symbol(files: &[PathBuf]) -> Result<String, String> {
+    let mut found: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.file_name())
+        .filter_map(|n| symbol_from_filename(&n.to_string_lossy()))
+        .collect();
+    found.sort();
+    found.dedup();
+    match found.len() {
+        0 => Err(
+            "Couldn't tell the instrument from the file name; add --symbol, e.g. --symbol EURUSD."
+                .into(),
+        ),
+        1 => Ok(found.remove(0)),
+        _ => Err(format!(
+            "The files are for different instruments ({}); run one instrument at a time.",
+            found.join(", ")
+        )),
+    }
+}
+
 fn load(input: &Input) -> Result<Loaded, String> {
     let symbol = match &input.symbol {
         Some(s) => normalize_symbol(s),
-        None => input
-            .files
-            .iter()
-            .find_map(|f| f.file_name().and_then(|n| symbol_from_filename(&n.to_string_lossy())))
-            .ok_or("Couldn't tell the instrument from the file name; add --symbol, e.g. --symbol EURUSD.")?,
+        None => guess_symbol(&input.files)?,
     };
     let pip = match input.pip {
         Some(p) if p > 0.0 && p.is_finite() => p,
@@ -315,5 +333,19 @@ fn cmd_episodes(l: &Loaded, threshold: f64, min_seconds: f64, top: usize, json: 
             "\n  … and {} more (use --top to see them)",
             total - eps.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_instruments_are_not_mixed() {
+        let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let error = guess_symbol(&files(&["EURUSD.csv", "USDJPY.csv"])).unwrap_err();
+        assert!(error.contains("EURUSD, USDJPY"));
+        let same = files(&["EURUSD_mon.csv", "EURUSD_tue.csv", "more.csv"]);
+        assert_eq!(guess_symbol(&same).unwrap(), "EURUSD");
     }
 }
