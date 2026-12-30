@@ -117,6 +117,7 @@ fn parse_time_ahead(s: &str, ahead: TimeDelta) -> Option<DateTime<Utc>> {
         "%d.%m.%Y %H:%M:%S%.f", // Dukascopy
         "%Y%m%d %H%M%S%3f",     // HistData ticks: 20261201 000000123
         "%Y%m%d %H%M%S",
+        "%Y%m%d %H:%M:%S%.f", // TrueFX
         "%Y/%m/%d %H:%M:%S%.f",
     ];
     // Dukascopy's "Local time" export ends each time with its zone: GMT+0200.
@@ -143,6 +144,15 @@ fn parse_time_ahead(s: &str, ahead: TimeDelta) -> Option<DateTime<Utc>> {
         }
     }
     None
+}
+
+/// A pair written as `EUR/USD`.
+fn is_pair(text: &str) -> bool {
+    text.split_once('/').is_some_and(|(base, quote)| {
+        [base, quote]
+            .iter()
+            .all(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))
+    })
 }
 
 fn delimiter(line: &str) -> char {
@@ -183,6 +193,8 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
     // MetaTrader 5 leaves a side empty when it did not change.
     let mut metatrader = false;
     let (mut last_bid, mut last_ask) = (None, None);
+    // TrueFX files have no header and start each row with the pair.
+    let mut pair: Option<String> = None;
 
     for (n, line) in lines {
         let line_no = n + 1;
@@ -240,6 +252,10 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                 }
                 continue;
             }
+            let start = line.split(delim).next().unwrap_or("").trim();
+            if is_pair(start) {
+                (pair, ti, bi, ai) = (Some(start.to_string()), 1, 2, 3);
+            }
         }
         let fields: Vec<&str> = line
             .split(delim)
@@ -251,6 +267,15 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                 message: format!("expected at least {} columns", i + 1),
             })
         };
+        if let Some(expected) = &pair {
+            let found = get(0)?;
+            if found != expected {
+                return Err(ParseError {
+                    line: line_no,
+                    message: format!("{found} is mixed in with {expected}; use one pair at a time"),
+                });
+            }
+        }
         let time_text = match di {
             Some(d) => format!("{} {}", get(d)?, get(ti)?),
             None => get(ti)?.to_string(),
@@ -588,6 +613,18 @@ mod tests {
             Some("GBPJPY")
         );
         assert_eq!(symbol_from_filename("ticks.csv"), None);
+    }
+
+    #[test]
+    fn truefx_files() {
+        let text = "EUR/USD,20261201 00:00:00.098,1.10000,1.10012\nEUR/USD,20261201 00:00:01.098,1.10001,1.10012\n";
+        let ticks = read_ticks(Cursor::new(text)).unwrap();
+        assert_eq!(ticks.len(), 2);
+        assert_eq!(ticks[0].time, t("2026-12-01 00:00:00.098"));
+        assert_eq!((ticks[0].bid, ticks[0].ask), (1.1, 1.10012));
+        let mixed =
+            "EUR/USD,20261201 00:00:00.098,1.1,1.2\nUSD/JPY,20261201 00:00:01.098,151.1,151.2\n";
+        assert_eq!(read_ticks(Cursor::new(mixed)).unwrap_err().line, 2);
     }
 
     #[test]
