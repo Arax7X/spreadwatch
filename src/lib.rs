@@ -71,7 +71,10 @@ pub struct Tick {
 
 impl Tick {
     pub fn spread_pips(&self, pip: f64) -> f64 {
-        (self.ask - self.bid) / pip
+        // Subtracting prices leaves tiny errors, which would put some spreads of
+        // exactly 2 pips above a limit of 2. A millionth of a pip is far finer than
+        // any quote.
+        ((self.ask - self.bid) / pip * 1e6).round() / 1e6
     }
 }
 
@@ -536,6 +539,24 @@ mod tests {
         assert_eq!(pip_size("EURJPY.raw"), 0.01);
         assert_eq!(pip_size("XAUUSD"), 0.1);
         assert_eq!(pip_size("XAGUSD"), 0.01);
+    }
+
+    #[test]
+    fn a_spread_equal_to_the_limit_is_not_above_it() {
+        let ticks: Vec<Tick> = (0..20)
+            .map(|i| {
+                let bid = format!("{:.5}", 1.1 + f64::from(i) * 0.00013);
+                let ask = format!("{:.5}", 1.1002 + f64::from(i) * 0.00013);
+                Tick {
+                    time: t(&format!("2026-12-01 10:00:{i:02}")),
+                    bid: bid.parse().unwrap(),
+                    ask: ask.parse().unwrap(),
+                }
+            })
+            .collect();
+        let found = stats("EURUSD", &ticks, 0.0001, Some(2.0)).unwrap();
+        assert_eq!(found.time_above, Some(0.0));
+        assert!(episodes(&ticks, 0.0001, 2.0, 0.0).is_empty());
     }
 
     #[test]

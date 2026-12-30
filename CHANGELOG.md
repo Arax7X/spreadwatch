@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A spread exactly at the `--threshold` limit is no longer counted as above it on some prices.
 - Broker symbols such as `USDJPYm` get the right pip size; before, yen spreads were 100 times too large.
 - `--utc-offset` converts broker server time or HistData time to UTC.
 - Files named for different instruments are refused instead of being mixed with one pip size.
