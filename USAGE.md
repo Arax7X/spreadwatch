@@ -132,3 +132,10 @@ out of the share of time above the limit.
 Times without a zone are read as UTC. If the file's clock is different, say how many hours it is
 ahead, so hours and sessions come out right: `--utc-offset 2` for a broker at UTC+2, `--utc-offset -5`
 for HistData. If the broker moved its clock for summer time, run each part on its own.
+
+## Comparing brokers
+
+`spreadwatch compare EURUSD_brokerA.csv EURUSD_brokerB.csv --threshold 2` puts each file on its own
+row: median, mean, p95, p99, widest, share of time above the limit, and the time it covers. All files
+must be the same instrument. Export the same days from each source for a fair comparison. `--utc-offset`
+applies to every file, so convert any file on a different clock first.

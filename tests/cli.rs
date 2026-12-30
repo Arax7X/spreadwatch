@@ -187,3 +187,42 @@ fn hours_can_be_exported_as_csv() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.starts_with("hour,median,p95,max,ticks\n9,"), "{text}");
 }
+
+#[test]
+fn compare_puts_each_file_on_its_own_row() {
+    let dir = std::env::temp_dir().join(format!("spreadwatch-compare-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tight = dir.join("EURUSD_tight.csv");
+    let wide = dir.join("EURUSD_wide.csv");
+    std::fs::write(
+        &tight,
+        "time,bid,ask\n2026-12-01 10:00:00,1.10000,1.10005\n2026-12-01 10:00:10,1.10000,1.10005\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &wide,
+        "time,bid,ask\n2026-12-01 10:00:00,1.10000,1.10030\n2026-12-01 10:00:10,1.10000,1.10030\n",
+    )
+    .unwrap();
+    let (a, b) = (tight.to_str().unwrap(), wide.to_str().unwrap());
+    let v = json(&["compare", a, b, "--threshold", "2"]);
+    assert_eq!(v[0]["file"], a);
+    assert_eq!(v[0]["median"], 0.5);
+    assert_eq!(v[0]["time_above"], 0.0);
+    assert_eq!(v[1]["median"], 3.0);
+    assert_eq!(v[1]["time_above"], 1.0);
+    let shown = text(&run(&["compare", a, b]));
+    let lowest: Vec<&str> = shown.lines().filter(|l| l.ends_with("median")).collect();
+    assert!(
+        lowest.iter().any(|l| l.contains(a) && l.contains("lowest")),
+        "{shown}"
+    );
+    assert!(!shown.contains("same time"), "{shown}");
+    assert!(
+        !run(&["compare", a]).status.success(),
+        "one file is not a comparison"
+    );
+    let later = run(&["compare", a, b, "--from", "2027-01-01"]);
+    assert!(String::from_utf8_lossy(&later.stderr).contains(a));
+    std::fs::remove_dir_all(dir).unwrap();
+}

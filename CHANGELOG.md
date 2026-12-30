@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `compare` command shows several files side by side, such as one export from each broker.
 - A spread exactly at the `--threshold` limit is no longer counted as above it on some prices.
 - Broker symbols such as `USDJPYm` get the right pip size; before, yen spreads were 100 times too large.
 - `--utc-offset` converts broker server time or HistData time to UTC.

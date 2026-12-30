@@ -2,7 +2,7 @@ use chrono::{NaiveDate, TimeDelta, Timelike};
 use clap::{Args, Parser, Subcommand};
 use spreadwatch::{
     by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks_ahead,
-    stats, symbol_from_filename, Tick,
+    stats, symbol_from_filename, Stats, Tick,
 };
 use std::fs::File;
 use std::io::{BufReader, IsTerminal};
@@ -43,6 +43,14 @@ enum Commands {
         #[command(flatten)]
         input: Input,
     },
+    /// Compare files side by side, such as one export from each broker
+    Compare {
+        #[command(flatten)]
+        input: Input,
+        /// Also report the share of time above this many pips
+        #[arg(long)]
+        threshold: Option<f64>,
+    },
     /// List stretches where the spread stayed above a limit
     Episodes {
         #[command(flatten)]
@@ -59,7 +67,7 @@ enum Commands {
     },
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct Input {
     /// Tick CSV files (Dukascopy, HistData or any file with time, bid and ask columns)
     #[arg(required = true)]
@@ -169,6 +177,102 @@ fn load(input: &Input) -> Result<Loaded, String> {
     Ok(Loaded { symbol, pip, ticks })
 }
 
+#[derive(serde::Serialize)]
+struct Source {
+    file: String,
+    #[serde(flatten)]
+    stats: Stats,
+}
+
+/// Each file on its own, with the same instrument and filters.
+fn load_each(input: &Input, threshold: Option<f64>) -> Result<Vec<Source>, String> {
+    if input.files.len() < 2 {
+        return Err("Give at least two files to compare.".into());
+    }
+    let symbol = match &input.symbol {
+        Some(s) => s.clone(),
+        None => guess_symbol(&input.files)?,
+    };
+    input
+        .files
+        .iter()
+        .map(|file| {
+            let one = Input {
+                files: vec![file.clone()],
+                symbol: Some(symbol.clone()),
+                ..input.clone()
+            };
+            let name = file.display().to_string();
+            // Read errors already name the file; an empty choice of dates does not.
+            let l = load(&one).map_err(|e| {
+                if e.contains(&name) {
+                    e
+                } else {
+                    format!("{name}: {e}")
+                }
+            })?;
+            Ok(Source {
+                stats: stats(&l.symbol, &l.ticks, l.pip, threshold).expect("ticks are not empty"),
+                file: name,
+            })
+        })
+        .collect()
+}
+
+fn cmd_compare(sources: &[Source], threshold: Option<f64>, json: bool) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&sources).unwrap());
+        return;
+    }
+    let width = sources
+        .iter()
+        .map(|s| s.file.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(4);
+    let lowest = sources
+        .iter()
+        .map(|s| s.stats.median)
+        .fold(f64::INFINITY, f64::min);
+    println!(
+        "{}  spread in pips by file\n",
+        bold(&sources[0].stats.symbol)
+    );
+    let above_head = threshold.map_or(String::new(), |t| format!("  {:>9}", format!(">{t} pips")));
+    println!(
+        "  {:width$}  median   mean    p95    p99    max{above_head}   ticks  from (UTC)        to (UTC)",
+        "file"
+    );
+    for s in sources {
+        let v = &s.stats;
+        let above = v
+            .time_above
+            .map_or(String::new(), |a| format!("  {:>8.1}%", a * 100.0));
+        let mark = if v.median == lowest {
+            "  ← lowest median"
+        } else {
+            ""
+        };
+        println!(
+            "  {:width$}  {:>6.2} {:>6.2} {:>6.2} {:>6.2} {:>6.2}{above}  {:>6}  {}  {}{mark}",
+            s.file,
+            v.median,
+            v.mean,
+            v.p95,
+            v.p99,
+            v.max,
+            thousands(v.ticks),
+            v.from.format("%Y-%m-%d %H:%M"),
+            v.to.format("%Y-%m-%d %H:%M"),
+        );
+    }
+    let start = sources.iter().map(|s| s.stats.from).max();
+    let end = sources.iter().map(|s| s.stats.to).min();
+    if start > end {
+        println!("\n  These files do not cover the same time, so the difference may be the market, not the source.");
+    }
+}
+
 fn bold(s: &str) -> String {
     if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
         format!("\x1b[1m{s}\x1b[0m")
@@ -209,6 +313,9 @@ fn main() -> ExitCode {
             }
         }),
         Commands::Days { input } => load(input).map(|l| cmd_days(&l, cli.json)),
+        Commands::Compare { input, threshold } => {
+            load_each(input, *threshold).map(|s| cmd_compare(&s, *threshold, cli.json))
+        }
         Commands::Episodes {
             input,
             threshold,
