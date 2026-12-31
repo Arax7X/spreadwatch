@@ -79,7 +79,7 @@ EURUSD  spread in pips by hour (UTC)
 
 Any CSV with a time, a bid and an ask column, in any order and with any separator:
 
-- **Dukascopy** exports (`Gmt time,Ask,Bid,AskVolume,BidVolume`)
+- **Dukascopy** exports (`Gmt time,Ask,Bid,AskVolume,BidVolume`, also headed `Time (UTC)` or `Time (EET)`)
 - **HistData** tick files with no header (`20261201 000000123,bid,ask,vol`)
 - **TrueFX** files with no header (`EUR/USD,20261201 00:00:00.098,bid,ask`), one pair per file
 - Broker and MetaTrader exports with `Date` and `Time` in separate columns

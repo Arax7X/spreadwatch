@@ -147,6 +147,52 @@ fn parse_time_ahead(s: &str, ahead: TimeDelta) -> Option<DateTime<Utc>> {
     None
 }
 
+/// The clock a header such as `Time (EET)` names, as Dukascopy's JForex writes it.
+#[derive(Clone, Copy, PartialEq)]
+enum Zone {
+    Utc,
+    Eet,
+}
+
+fn header_zone(column: &str) -> Option<Zone> {
+    match column.strip_prefix("time (")?.strip_suffix(')')? {
+        "utc" | "gmt" => Some(Zone::Utc),
+        "eet" => Some(Zone::Eet),
+        _ => None,
+    }
+}
+
+/// Eastern European time: two hours ahead of UTC, three from the last Sunday of
+/// March to the last Sunday of October, changing at 01:00 UTC.
+fn from_eet(local: DateTime<Utc>) -> DateTime<Utc> {
+    let change = |month| {
+        let end = NaiveDate::from_ymd_opt(local.year(), month, 31)?;
+        let back = end.weekday().num_days_from_sunday();
+        let sunday = end - TimeDelta::days(back.into());
+        Some(sunday.and_hms_opt(1, 0, 0)?.and_utc())
+    };
+    let summer = local - TimeDelta::hours(3);
+    match (change(3), change(10)) {
+        (Some(start), Some(end)) if summer >= start && summer < end => summer,
+        _ => local - TimeDelta::hours(2),
+    }
+}
+
+/// A time from a column whose header names its zone, or else from the file's clock.
+fn column_time(text: &str, zone: Option<Zone>, ahead: TimeDelta) -> Option<DateTime<Utc>> {
+    let Some(zone) = zone else {
+        return parse_time_ahead(text, ahead);
+    };
+    let time = parse_time(text)?;
+    // A time that says its own zone does not move with the clock, so keep it.
+    let own_zone = parse_time_ahead(text, TimeDelta::hours(1)) == Some(time);
+    Some(if zone == Zone::Eet && !own_zone {
+        from_eet(time)
+    } else {
+        time
+    })
+}
+
 /// A pair written as `EUR/USD`.
 fn is_pair(text: &str) -> bool {
     text.split_once('/').is_some_and(|(base, quote)| {
@@ -191,6 +237,7 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
     let (mut ti, mut di, mut bi, mut ai): (usize, Option<usize>, usize, usize) = (0, None, 1, 2);
     let mut delim = ',';
     let mut first = true;
+    let mut zone = None;
     // MetaTrader 5 leaves a side empty when it did not change.
     let mut metatrader = false;
     let (mut last_bid, mut last_ask) = (None, None);
@@ -240,6 +287,7 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                         || c.contains("gmt")
                         || c.contains("datetime")
                         || c.contains("local")
+                        || header_zone(c).is_some()
                 });
                 match (date_col, time_col) {
                     (Some(d), Some(t)) => {
@@ -257,6 +305,7 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                         })
                     }
                 }
+                zone = header_zone(&cols[ti]);
                 continue;
             }
             let start = line.split(delim).next().unwrap_or("").trim();
@@ -287,7 +336,7 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
             Some(d) => format!("{} {}", get(d)?, get(ti)?),
             None => get(ti)?.to_string(),
         };
-        let time = parse_time_ahead(&time_text, ahead).ok_or(ParseError {
+        let time = column_time(&time_text, zone, ahead).ok_or(ParseError {
             line: line_no,
             message: format!("unrecognised time {time_text:?}"),
         })?;
@@ -919,5 +968,39 @@ mod quote_sizes {
         let text = "time,bid_size,bid,askQty,ask\n2026-12-01 09:00:00,100000,1.05,200000,1.0502\n";
         let ticks = read_ticks(text.as_bytes()).unwrap();
         assert_eq!((ticks[0].bid, ticks[0].ask), (1.05, 1.0502));
+    }
+}
+
+#[cfg(test)]
+mod jforex_headers {
+    use super::*;
+
+    fn first_time(header: &str, time: &str) -> DateTime<Utc> {
+        let text = format!("{header},Ask,Bid\n{time},1.0502,1.05\n");
+        let ticks = read_ticks_ahead(text.as_bytes(), TimeDelta::hours(5)).unwrap();
+        ticks[0].time
+    }
+
+    #[test]
+    fn the_zone_in_the_header_is_used() {
+        for (header, written, utc) in [
+            (
+                "Time (UTC)",
+                "2026.12.01 09:00:00.123",
+                "2026-12-01 09:00:00.123",
+            ),
+            ("Time (EET)", "2026.12.01 09:00:00", "2026-12-01 07:00:00"),
+            ("Time (EET)", "2026.07.01 09:00:00", "2026-07-01 06:00:00"),
+            // Summer time starts on 29 March and ends on 25 October in 2026.
+            ("Time (EET)", "2026.03.29 02:59:00", "2026-03-29 00:59:00"),
+            ("Time (EET)", "2026.03.29 04:00:00", "2026-03-29 01:00:00"),
+            ("Time (EET)", "2026.10.25 05:00:00", "2026-10-25 03:00:00"),
+        ] {
+            assert_eq!(
+                first_time(header, written),
+                parse_time(utc).unwrap(),
+                "{written}"
+            );
+        }
     }
 }
