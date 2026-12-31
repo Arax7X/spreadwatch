@@ -219,11 +219,17 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                 cols.iter().any(|c| c.contains("bid")) && cols.iter().any(|c| c.contains("ask"));
             if has_header {
                 let find = |pred: &dyn Fn(&str) -> bool| cols.iter().position(|c| pred(c));
-                bi = find(&|c| c.contains("bid") && !c.contains("vol")).ok_or(ParseError {
+                // "bid_size" or "AskVolume" is how much was quoted, not the price.
+                let price = |c: &str| {
+                    !["vol", "size", "sz", "qty", "amount"]
+                        .iter()
+                        .any(|word| c.contains(word))
+                };
+                bi = find(&|c| c.contains("bid") && price(c)).ok_or(ParseError {
                     line: 1,
                     message: "no bid column".into(),
                 })?;
-                ai = find(&|c| c.contains("ask") && !c.contains("vol")).ok_or(ParseError {
+                ai = find(&|c| c.contains("ask") && price(c)).ok_or(ParseError {
                     line: 1,
                     message: "no ask column".into(),
                 })?;
@@ -901,5 +907,17 @@ mod more_currencies {
         }
         assert_eq!(pip_size("USDTHB"), 0.01);
         assert_eq!(pip_size("USDILS"), 0.0001);
+    }
+}
+
+#[cfg(test)]
+mod quote_sizes {
+    use super::*;
+
+    #[test]
+    fn a_size_column_is_not_a_price() {
+        let text = "time,bid_size,bid,askQty,ask\n2026-12-01 09:00:00,100000,1.05,200000,1.0502\n";
+        let ticks = read_ticks(text.as_bytes()).unwrap();
+        assert_eq!((ticks[0].bid, ticks[0].ask), (1.05, 1.0502));
     }
 }
