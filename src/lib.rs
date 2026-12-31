@@ -24,6 +24,7 @@ pub fn pip_size(symbol: &str) -> f64 {
         || s.ends_with("JPY")
         || quote == "JPY"
         || quote == "HUF"
+        || quote == "THB"
     {
         0.01
     } else {
@@ -57,7 +58,7 @@ pub fn symbol_from_filename(name: &str) -> Option<String> {
 fn is_known(code: &str) -> bool {
     const CCY: &[&str] = &[
         "EUR", "USD", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SEK", "NOK", "DKK", "PLN", "HUF",
-        "CZK", "TRY", "ZAR", "MXN", "SGD", "HKD", "CNH", "XAU", "XAG",
+        "CZK", "TRY", "ZAR", "MXN", "SGD", "HKD", "CNH", "XAU", "XAG", "THB", "ILS", "RON",
     ];
     CCY.contains(&&code[..3]) && CCY.contains(&&code[3..])
 }
@@ -886,5 +887,19 @@ mod broker_suffixes {
             symbol_from_filename("USDJPYm_2026.csv").as_deref(),
             Some("USDJPY")
         );
+    }
+}
+
+#[cfg(test)]
+mod more_currencies {
+    use super::*;
+
+    #[test]
+    fn baht_shekel_and_leu_pairs_are_known() {
+        for name in ["USDTHB_2026.csv", "USDILS.csv", "eurron_ticks.csv"] {
+            assert!(symbol_from_filename(name).is_some(), "{name}");
+        }
+        assert_eq!(pip_size("USDTHB"), 0.01);
+        assert_eq!(pip_size("USDILS"), 0.0001);
     }
 }
