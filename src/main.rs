@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, TimeDelta, Timelike};
+use chrono::{Datelike, NaiveDate, TimeDelta, Timelike};
 use clap::{Args, Parser, Subcommand};
 use spreadwatch::{
     by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks_ahead,
@@ -91,6 +91,9 @@ struct Input {
     /// Hours of the day to include (UTC), such as 7-16 for London
     #[arg(long, value_parser = hour_range)]
     hours: Option<(u32, u32)>,
+    /// Days of the week to include (UTC), such as mon-fri
+    #[arg(long, value_parser = weekday_range)]
+    weekdays: Option<(u32, u32)>,
 }
 
 fn utc_offset(text: &str) -> Result<TimeDelta, String> {
@@ -110,6 +113,26 @@ fn hour_range(text: &str) -> Result<(u32, u32), String> {
     match parsed {
         Some((from, to)) if from < 24 && to <= 24 && from != to => Ok((from, to)),
         _ => Err("use two hours such as 7-16".into()),
+    }
+}
+
+/// "mon-fri" includes both ends; "sun-thu" runs past the end of the week.
+fn weekday_range(text: &str) -> Result<(u32, u32), String> {
+    let day = |name: &str| {
+        name.parse::<chrono::Weekday>()
+            .ok()
+            .map(|d| d.num_days_from_monday())
+    };
+    text.split_once('-')
+        .and_then(|(a, b)| Some((day(a)?, day(b)?)))
+        .ok_or_else(|| "use two days such as mon-fri".into())
+}
+
+fn on_weekdays(day: u32, (from, to): (u32, u32)) -> bool {
+    if from <= to {
+        day >= from && day <= to
+    } else {
+        day >= from || day <= to
     }
 }
 
@@ -170,6 +193,9 @@ fn load(input: &Input) -> Result<Loaded, String> {
                 hour >= from || hour < to
             }
         });
+    }
+    if let Some(range) = input.weekdays {
+        ticks.retain(|t| on_weekdays(t.time.weekday().num_days_from_monday(), range));
     }
     if ticks.is_empty() {
         return Err("No ticks in the chosen files and dates.".into());
@@ -468,5 +494,21 @@ mod tests {
         assert!(error.contains("EURUSD, USDJPY"));
         let same = files(&["EURUSD_mon.csv", "EURUSD_tue.csv", "more.csv"]);
         assert_eq!(guess_symbol(&same).unwrap(), "EURUSD");
+    }
+}
+
+#[cfg(test)]
+mod weekdays {
+    use super::*;
+
+    #[test]
+    fn ranges_include_both_ends_and_may_wrap() {
+        let work = weekday_range("mon-fri").unwrap();
+        assert!(on_weekdays(0, work) && on_weekdays(4, work));
+        assert!(!on_weekdays(5, work) && !on_weekdays(6, work));
+        let wrapped = weekday_range("sun-thu").unwrap();
+        assert!(on_weekdays(6, wrapped) && on_weekdays(3, wrapped));
+        assert!(!on_weekdays(4, wrapped));
+        assert!(weekday_range("weekdays").is_err());
     }
 }
