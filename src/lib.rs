@@ -103,6 +103,20 @@ fn parse_time_ahead(s: &str, ahead: TimeDelta) -> Option<DateTime<Utc>> {
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Some(t.with_timezone(&Utc));
     }
+    // ISO 8601 also writes an offset without the colon, as in +0200.
+    for f in ["%Y-%m-%dT%H:%M:%S%.f%#z", "%Y-%m-%d %H:%M:%S%.f%#z"] {
+        if let Ok(t) = DateTime::parse_from_str(s, f) {
+            return Some(t.with_timezone(&Utc));
+        }
+    }
+    // Python and others write Unix seconds with a fraction.
+    if let Some((seconds, fraction)) = s.split_once('.') {
+        let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if seconds.len() == 10 && digits(seconds) && digits(fraction) {
+            let nanos = format!("{fraction:0<9}")[..9].parse().ok()?;
+            return Utc.timestamp_opt(seconds.parse().ok()?, nanos).single();
+        }
+    }
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
         let n: i64 = s.parse().ok()?;
         return match s.len() {
@@ -1070,5 +1084,22 @@ mod jforex_headers {
                 "{written}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod more_times {
+    use super::parse_time;
+
+    #[test]
+    fn offsets_without_a_colon_and_fractional_unix_seconds() {
+        let same = |a: &str, b: &str| {
+            assert!(parse_time(a).is_some(), "{a}");
+            assert_eq!(parse_time(a), parse_time(b), "{a}");
+        };
+        same("2026-12-01T10:00:00+0200", "2026-12-01 08:00:00");
+        same("2026-12-01 10:00:00.5-05", "2026-12-01 15:00:00.5");
+        same("1700000000.123", "1700000000123");
+        assert!(parse_time("1.5").is_none());
     }
 }

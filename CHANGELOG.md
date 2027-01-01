@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Times with an offset written as `+0200`, and Unix seconds with a fraction, are read.
 - UTF-16 files, as MetaTrader and Excel can save them, are read.
 - Cutting the output short, as with `| head`, no longer ends in a panic.
 - A file whose symbol column names two instruments is refused instead of being measured with one pip size, and the column is used to tell the instrument.

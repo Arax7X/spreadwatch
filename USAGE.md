@@ -83,7 +83,7 @@ Any CSV with a time, a bid and an ask column, in any order and with any separato
 - **HistData** tick files with no header (`20261201 000000123,bid,ask,vol`)
 - **TrueFX** files with no header (`EUR/USD,20261201 00:00:00.098,bid,ask`), one pair per file
 - Broker and MetaTrader exports with `Date` and `Time` in separate columns
-- Timestamps in ISO 8601, `DD.MM.YYYY`, `YYYY.MM.DD`, or Unix seconds or milliseconds. Times without a zone are read as UTC.
+- Timestamps in ISO 8601, `DD.MM.YYYY`, `YYYY.MM.DD`, or Unix seconds (with or without a fraction) or milliseconds. Times without a zone are read as UTC.
 
 UTF-8 and UTF-16 files are both read.
 
