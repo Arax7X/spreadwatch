@@ -226,3 +226,32 @@ fn compare_puts_each_file_on_its_own_row() {
     assert!(String::from_utf8_lossy(&later.stderr).contains(a));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_symbol_column_says_what_the_instrument_is() {
+    let dir = std::env::temp_dir().join(format!("spreadwatch-symbols-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |name: &str, rows: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, format!("Time,Symbol,Bid,Ask\n{rows}")).unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_spreadwatch"))
+            .arg("stats")
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let mixed = run(
+        "EURUSD.csv",
+        "2026-12-01 10:00:00,EURUSD,1.1000,1.1001\n2026-12-01 10:00:01,USDJPY,150.00,150.01\n",
+    );
+    assert!(!mixed.status.success());
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("line 3: USDJPY is mixed in"));
+    // The rows know better than the file name, and a broker's suffix is no bother.
+    let yen = run("export.csv", "2026-12-01 10:00:00,usdjpy.m,150.00,150.01\n");
+    let text = String::from_utf8_lossy(&yen.stdout);
+    assert!(
+        text.starts_with("USDJPY") && text.contains("(pip 0.01)"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

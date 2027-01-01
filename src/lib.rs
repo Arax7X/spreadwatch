@@ -232,6 +232,28 @@ pub fn read_ticks<R: BufRead>(reader: R) -> Result<Vec<Tick>, ParseError> {
 
 /// [`read_ticks`] for a file whose times run `ahead` of UTC.
 pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<Tick>, ParseError> {
+    read_ticks_named(reader, ahead).map(|(ticks, _)| ticks)
+}
+
+/// The instrument a value in a symbol column stands for, if it is one we know.
+/// A broker's suffix is dropped, so that `EURUSDm` and `EURUSD` are the same.
+fn known_symbol(text: &str) -> Option<String> {
+    let s = normalize_symbol(text);
+    if s.starts_with("GOLD") {
+        Some("XAUUSD".into())
+    } else if s.starts_with("SILVER") {
+        Some("XAGUSD".into())
+    } else {
+        s.get(..6).filter(|pair| is_known(pair)).map(String::from)
+    }
+}
+
+/// [`read_ticks_ahead`] that also returns the instrument the rows name, in a
+/// symbol column or as a TrueFX pair. Rows naming two instruments are refused.
+pub fn read_ticks_named<R: BufRead>(
+    reader: R,
+    ahead: TimeDelta,
+) -> Result<(Vec<Tick>, Option<String>), ParseError> {
     let lines = reader.lines().enumerate();
     let mut ticks = Vec::new();
     let (mut ti, mut di, mut bi, mut ai): (usize, Option<usize>, usize, usize) = (0, None, 1, 2);
@@ -243,6 +265,8 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
     let (mut last_bid, mut last_ask) = (None, None);
     // TrueFX files have no header and start each row with the pair.
     let mut pair: Option<String> = None;
+    let mut symbol_col = None;
+    let mut symbol: Option<String> = None;
 
     for (n, line) in lines {
         let line_no = n + 1;
@@ -306,6 +330,7 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                     }
                 }
                 zone = header_zone(&cols[ti]);
+                symbol_col = find(&|c| matches!(c, "symbol" | "instrument" | "pair" | "ticker"));
                 continue;
             }
             let start = line.split(delim).next().unwrap_or("").trim();
@@ -330,6 +355,21 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
                     line: line_no,
                     message: format!("{found} is mixed in with {expected}; use one pair at a time"),
                 });
+            }
+        }
+        let named = symbol_col.and_then(|i| fields.get(i)).copied();
+        if let Some(found) = named.map(normalize_symbol).filter(|f| !f.is_empty()) {
+            match &symbol {
+                Some(first) if *first != found => {
+                    return Err(ParseError {
+                        line: line_no,
+                        message: format!(
+                            "{found} is mixed in with {first}; use one instrument at a time"
+                        ),
+                    });
+                }
+                Some(_) => {}
+                None => symbol = Some(found),
             }
         }
         let time_text = match di {
@@ -375,7 +415,8 @@ pub fn read_ticks_ahead<R: BufRead>(reader: R, ahead: TimeDelta) -> Result<Vec<T
         ticks.push(Tick { time, bid, ask });
     }
     ticks.sort_by_key(|t| t.time);
-    Ok(ticks)
+    let symbol = symbol.or(pair);
+    Ok((ticks, symbol.as_deref().and_then(known_symbol)))
 }
 
 /// A silence longer than this is a closed market, not a price that stayed put.

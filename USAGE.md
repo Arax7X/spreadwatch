@@ -38,7 +38,7 @@ cargo install --git https://github.com/Arax7X/spreadwatch
 | `hours <files>` | Median, p95 and max spread for each UTC hour, with a bar chart and the worst hour marked |
 | `episodes <files> --threshold 2` | Each stretch above the limit, with when it started, how long it lasted and its peak. Use `--min-seconds` to ignore blips and `--top N` to limit the list |
 
-Shared options: `--symbol EURUSD` (otherwise guessed from the file name), `--pip 0.01` to override the pip size, `--from` / `--to` with `YYYY-MM-DD` dates, and `--json` for scripts. You can pass several files, for example a week of daily exports.
+Shared options: `--symbol EURUSD` (otherwise read from a symbol column, or guessed from the file name), `--pip 0.01` to override the pip size, `--from` / `--to` with `YYYY-MM-DD` dates, and `--json` for scripts. You can pass several files, for example a week of daily exports.
 
 <details>
 <summary>Example: <code>spreadwatch hours</code></summary>

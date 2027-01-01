@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A file whose symbol column names two instruments is refused instead of being measured with one pip size, and the column is used to tell the instrument.
 - --weekdays limits a report to some days, such as mon-fri.
 - Dukascopy JForex exports headed `Time (UTC)` or `Time (EET)` are read, with EET summer time taken into account.
 - A quote size column such as `bid_size` placed before the price is no longer read as the price.

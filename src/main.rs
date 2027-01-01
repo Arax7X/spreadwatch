@@ -1,12 +1,12 @@
 use chrono::{Datelike, NaiveDate, TimeDelta, Timelike};
 use clap::{Args, Parser, Subcommand};
 use spreadwatch::{
-    by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks_ahead,
+    by_hour, by_weekday, episodes, filter_dates, normalize_symbol, pip_size, read_ticks_named,
     stats, symbol_from_filename, Stats, Tick,
 };
 use std::fs::File;
 use std::io::{BufReader, IsTerminal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -142,46 +142,70 @@ struct Loaded {
     ticks: Vec<Tick>,
 }
 
-/// The one instrument the file names mention. Mixing two would make every number wrong.
-fn guess_symbol(files: &[PathBuf]) -> Result<String, String> {
-    let mut found: Vec<String> = files
-        .iter()
-        .filter_map(|f| f.file_name())
-        .filter_map(|n| symbol_from_filename(&n.to_string_lossy()))
-        .collect();
+/// The ticks of one file, and the instrument its rows or else its name mention.
+struct FileTicks {
+    ticks: Vec<Tick>,
+    symbol: Option<String>,
+}
+
+fn read_file(path: &Path, input: &Input) -> Result<FileTicks, String> {
+    let file = File::open(path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    let ahead = input.utc_offset.unwrap_or_default();
+    let (ticks, symbol) = read_ticks_named(BufReader::new(file), ahead)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let symbol = symbol.or_else(|| {
+        path.file_name()
+            .and_then(|n| symbol_from_filename(&n.to_string_lossy()))
+    });
+    Ok(FileTicks { ticks, symbol })
+}
+
+/// The one instrument the files mention. Mixing two would make every number wrong.
+fn pick_symbol<'a>(
+    asked: Option<&str>,
+    mentioned: impl Iterator<Item = &'a Option<String>>,
+) -> Result<String, String> {
+    if let Some(s) = asked {
+        return Ok(normalize_symbol(s));
+    }
+    let mut found: Vec<&String> = mentioned.flatten().collect();
     found.sort();
     found.dedup();
-    match found.len() {
-        0 => Err(
+    match found[..] {
+        [] => Err(
             "Couldn't tell the instrument from the file name; add --symbol, e.g. --symbol EURUSD."
                 .into(),
         ),
-        1 => Ok(found.remove(0)),
+        [one] => Ok(one.clone()),
         _ => Err(format!(
             "The files are for different instruments ({}); run one instrument at a time.",
-            found.join(", ")
+            found
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
 
 fn load(input: &Input) -> Result<Loaded, String> {
-    let symbol = match &input.symbol {
-        Some(s) => normalize_symbol(s),
-        None => guess_symbol(&input.files)?,
-    };
+    let read = input
+        .files
+        .iter()
+        .map(|f| read_file(f, input))
+        .collect::<Result<Vec<_>, _>>()?;
+    let symbol = pick_symbol(input.symbol.as_deref(), read.iter().map(|f| &f.symbol))?;
+    let ticks = read.into_iter().flat_map(|f| f.ticks).collect();
+    select(input, symbol, ticks)
+}
+
+/// The ticks the dates and hours ask for, with the pip size to measure them.
+fn select(input: &Input, symbol: String, mut ticks: Vec<Tick>) -> Result<Loaded, String> {
     let pip = match input.pip {
         Some(p) if p > 0.0 && p.is_finite() => p,
         Some(_) => return Err("--pip must be a positive number.".into()),
         None => pip_size(&symbol),
     };
-    let mut ticks = Vec::new();
-    for f in &input.files {
-        let file = File::open(f).map_err(|e| format!("Couldn't open {}: {e}", f.display()))?;
-        let ahead = input.utc_offset.unwrap_or_default();
-        let mut t = read_ticks_ahead(BufReader::new(file), ahead)
-            .map_err(|e| format!("{}: {e}", f.display()))?;
-        ticks.append(&mut t);
-    }
     ticks.sort_by_key(|t| t.time);
     let mut ticks = filter_dates(ticks, input.from, input.to);
     if let Some((from, to)) = input.hours {
@@ -215,28 +239,20 @@ fn load_each(input: &Input, threshold: Option<f64>) -> Result<Vec<Source>, Strin
     if input.files.len() < 2 {
         return Err("Give at least two files to compare.".into());
     }
-    let symbol = match &input.symbol {
-        Some(s) => s.clone(),
-        None => guess_symbol(&input.files)?,
-    };
+    let read = input
+        .files
+        .iter()
+        .map(|f| read_file(f, input))
+        .collect::<Result<Vec<_>, _>>()?;
+    let symbol = pick_symbol(input.symbol.as_deref(), read.iter().map(|f| &f.symbol))?;
     input
         .files
         .iter()
-        .map(|file| {
-            let one = Input {
-                files: vec![file.clone()],
-                symbol: Some(symbol.clone()),
-                ..input.clone()
-            };
+        .zip(read)
+        .map(|(file, read)| {
             let name = file.display().to_string();
-            // Read errors already name the file; an empty choice of dates does not.
-            let l = load(&one).map_err(|e| {
-                if e.contains(&name) {
-                    e
-                } else {
-                    format!("{name}: {e}")
-                }
-            })?;
+            let l =
+                select(input, symbol.clone(), read.ticks).map_err(|e| format!("{name}: {e}"))?;
             Ok(Source {
                 stats: stats(&l.symbol, &l.ticks, l.pip, threshold).expect("ticks are not empty"),
                 file: name,
@@ -489,11 +505,17 @@ mod tests {
 
     #[test]
     fn two_instruments_are_not_mixed() {
-        let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let error = guess_symbol(&files(&["EURUSD.csv", "USDJPY.csv"])).unwrap_err();
+        let named = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| symbol_from_filename(n))
+                .collect::<Vec<_>>()
+        };
+        let mixed = named(&["EURUSD.csv", "USDJPY.csv"]);
+        let error = pick_symbol(None, mixed.iter()).unwrap_err();
         assert!(error.contains("EURUSD, USDJPY"));
-        let same = files(&["EURUSD_mon.csv", "EURUSD_tue.csv", "more.csv"]);
-        assert_eq!(guess_symbol(&same).unwrap(), "EURUSD");
+        let same = named(&["EURUSD_mon.csv", "EURUSD_tue.csv", "more.csv"]);
+        assert_eq!(pick_symbol(None, same.iter()).unwrap(), "EURUSD");
     }
 }
 
