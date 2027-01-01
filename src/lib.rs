@@ -254,7 +254,7 @@ pub fn read_ticks_named<R: BufRead>(
     reader: R,
     ahead: TimeDelta,
 ) -> Result<(Vec<Tick>, Option<String>), ParseError> {
-    let lines = reader.lines().enumerate();
+    let lines = utf8(reader)?.lines().enumerate();
     let mut ticks = Vec::new();
     let (mut ti, mut di, mut bi, mut ai): (usize, Option<usize>, usize, usize) = (0, None, 1, 2);
     let mut delim = ',';
@@ -417,6 +417,33 @@ pub fn read_ticks_named<R: BufRead>(
     ticks.sort_by_key(|t| t.time);
     let symbol = symbol.or(pair);
     Ok((ticks, symbol.as_deref().and_then(known_symbol)))
+}
+
+/// MetaTrader and Excel save some files as UTF-16, which starts with its own mark.
+fn utf8<'a, R: BufRead + 'a>(mut reader: R) -> Result<Box<dyn BufRead + 'a>, ParseError> {
+    let failed = |e: std::io::Error| ParseError {
+        line: 1,
+        message: e.to_string(),
+    };
+    let little = match reader.fill_buf().map_err(failed)? {
+        [0xff, 0xfe, ..] => true,
+        [0xfe, 0xff, ..] => false,
+        _ => return Ok(Box::new(reader)),
+    };
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).map_err(failed)?;
+    let units = bytes.chunks_exact(2).map(|pair| {
+        let pair = [pair[0], pair[1]];
+        if little {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        }
+    });
+    let text: String = char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    Ok(Box::new(std::io::Cursor::new(text.into_bytes())))
 }
 
 /// A silence longer than this is a closed market, not a price that stayed put.

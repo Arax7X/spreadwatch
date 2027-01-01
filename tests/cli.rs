@@ -255,3 +255,37 @@ fn the_symbol_column_says_what_the_instrument_is() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn utf_16_files_are_read() {
+    let dir = std::env::temp_dir().join(format!("spreadwatch-utf16-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text =
+        "\u{feff}<DATE>\t<TIME>\t<BID>\t<ASK>\r\n2026.12.01\t10:00:00.000\t1.1000\t1.1001\r\n";
+    for (name, big) in [("EURUSD_le.csv", false), ("EURUSD_be.csv", true)] {
+        let bytes: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|u| {
+                if big {
+                    u.to_be_bytes()
+                } else {
+                    u.to_le_bytes()
+                }
+            })
+            .collect();
+        let file = dir.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_spreadwatch"))
+            .arg("stats")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("median 1.00"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

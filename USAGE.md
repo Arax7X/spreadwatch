@@ -85,6 +85,8 @@ Any CSV with a time, a bid and an ask column, in any order and with any separato
 - Broker and MetaTrader exports with `Date` and `Time` in separate columns
 - Timestamps in ISO 8601, `DD.MM.YYYY`, `YYYY.MM.DD`, or Unix seconds or milliseconds. Times without a zone are read as UTC.
 
+UTF-8 and UTF-16 files are both read.
+
 A bad row stops the run with its line number, so you never get numbers from a half-read file.
 
 ## Pips
