@@ -318,15 +318,25 @@ pub fn read_ticks_named<R: BufRead>(
                     line: 1,
                     message: "no ask column".into(),
                 })?;
-                let date_col = find(&|c| c == "date" || c == "day");
+                // "date_time", "UTC time" and "Date (UTC)" are read word by word.
+                let has = |c: &str, wanted: &[&str]| {
+                    c.split(|c: char| !c.is_alphanumeric())
+                        .any(|word| wanted.contains(&word))
+                };
                 let time_col = find(&|c| {
-                    c == "time"
+                    has(c, &["time", "timestamp", "datetime"])
                         || c.contains("timestamp")
                         || c.contains("gmt")
                         || c.contains("datetime")
                         || c.contains("local")
                         || header_zone(c).is_some()
                 });
+                let date_col = cols
+                    .iter()
+                    .enumerate()
+                    .position(|(i, c)| Some(i) != time_col && has(c, &["date", "day"]));
+                // A lone "UTC" column is the time, but "Date (UTC)" beside a time is not.
+                let time_col = time_col.or_else(|| find(&|c| c == "utc"));
                 match (date_col, time_col) {
                     (Some(d), Some(t)) => {
                         di = Some(d);
@@ -693,6 +703,31 @@ mod tests {
 
     fn t(s: &str) -> DateTime<Utc> {
         parse_time(s).unwrap()
+    }
+
+    #[test]
+    fn time_headers_written_in_other_ways() {
+        for header in [
+            "date_time",
+            "Time_UTC",
+            "UTC time",
+            "Date Time",
+            "UTC",
+            "date_utc",
+        ] {
+            let csv = format!("{header},bid,ask\n2026-12-01 10:00:00,1.1,1.1002\n");
+            let ticks = read_ticks(Cursor::new(csv)).expect(header);
+            assert_eq!(ticks[0].time, t("2026-12-01 10:00:00"), "{header}");
+        }
+        for header in [
+            "Date (UTC),Time (UTC)",
+            "date_utc,time_utc",
+            "<DATE>,<TIME>",
+        ] {
+            let csv = format!("{header},bid,ask\n2026.12.01,10:00:00,1.1,1.1002\n");
+            let ticks = read_ticks(Cursor::new(csv)).expect(header);
+            assert_eq!(ticks[0].time, t("2026-12-01 10:00:00"), "{header}");
+        }
     }
 
     #[test]
